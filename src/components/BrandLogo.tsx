@@ -3,7 +3,7 @@ interface BrandLogoProps {
   className?: string;
 }
 
-/** WeChatMate 品牌 Logo（微信绿扁平圆角方底 + 双对话气泡 + AI 星芒） */
+/** WeChatMate 品牌 Logo（微信绿扁平双气泡 + 微信双聊图标） */
 export function BrandLogo({ size = 24, className }: BrandLogoProps) {
   return (
     <svg
@@ -16,18 +16,29 @@ export function BrandLogo({ size = 24, className }: BrandLogoProps) {
       aria-hidden="true"
     >
       <rect x="64" y="64" width="896" height="896" rx="208" fill="#07C160" />
-      <rect x="196" y="224" width="448" height="332" rx="100" fill="#7CE8AE" />
-      <circle cx="348" cy="376" r="30" fill="#07C160" />
-      <circle cx="486" cy="376" r="30" fill="#07C160" />
+      <rect x="204" y="232" width="444" height="332" rx="92" fill="#7CE8AE" />
       <path
-        d="M356 468C356 417.2 397.2 376 448 376H728C778.8 376 820 417.2 820 468V628C820 678.8 778.8 720 728 720H744V784C744 799.5 726.6 808.7 713.8 799.9L596 720H448C397.2 720 356 678.8 356 628V468Z"
+        d="M352 464C352 413.2 393.2 372 444 372H724C774.8 372 816 413.2 816 464V624C816 674.8 774.8 716 724 716H740V780C740 795.5 722.6 804.7 709.8 795.9L592 716H444C393.2 716 352 674.8 352 624V464Z"
         fill="#ffffff"
       />
-      <path
-        d="M588 456C594 510 618 534 672 540C618 546 594 570 588 624C582 570 558 546 504 540C558 534 582 510 588 456Z"
-        fill="#07C160"
-      />
-      <circle cx="496" cy="616" r="18" fill="#07C160" opacity="0.55" />
+      <g transform="translate(433.0 410.3) scale(3.04)">
+        <path d="M 7.28 51.16 A 35.50 29.20 0 1 1 21.56 60.68 L 11.21 65.30 Q 9.20 66.20 8.92 64.02 Z" fill="#07C160" />
+        <circle cx="24" cy="25" r="5" fill="#ffffff" />
+        <circle cx="48" cy="25" r="5" fill="#ffffff" />
+        <path
+          d="M 82.30 79.24 A 29.00 23.80 0 1 1 93.96 71.49 L 92.63 82.01 Q 92.40 83.80 90.76 83.06 Z"
+          fill="#ffffff"
+          stroke="#ffffff"
+          strokeWidth="10.2"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M 82.30 79.24 A 29.00 23.80 0 1 1 93.96 71.49 L 92.63 82.01 Q 92.40 83.80 90.76 83.06 Z"
+          fill="#07C160"
+        />
+        <circle cx="60.5" cy="50.5" r="4.2" fill="#ffffff" />
+        <circle cx="80.5" cy="50.5" r="4.2" fill="#ffffff" />
+      </g>
     </svg>
   );
 }
