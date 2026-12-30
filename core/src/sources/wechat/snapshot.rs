@@ -1348,6 +1348,15 @@ impl WeChatSession {
                             } else {
                                 2
                             };
+                            let nick_name = if is_group {
+                                String::new()
+                            } else {
+                                contact
+                                    .map(|c| c.nick_name.trim())
+                                    .filter(|n| !n.is_empty() && *n != title)
+                                    .unwrap_or("")
+                                    .to_string()
+                            };
                             let conv = ChatConversation {
                                 source: source_id.clone(),
                                 conv_id: username.clone(),
@@ -1357,6 +1366,7 @@ impl WeChatSession {
                                     ConvKind::Direct
                                 },
                                 title,
+                                nick_name,
                                 peer_id: if is_group {
                                     String::new()
                                 } else {
@@ -2056,6 +2066,16 @@ impl SourceSession for WeChatSession {
         // 兜底：若会话尚未出现在 SessionTable 但存在于联系人库，按需构造会话元信息（无需强行解密全部分片）
         if let Some(contact) = self.contacts.contacts.get(conv_id) {
             let is_group = is_chatroom(conv_id);
+            let nick_name = if is_group {
+                String::new()
+            } else {
+                let n = contact.nick_name.trim();
+                if !n.is_empty() && n != contact.display_name {
+                    n.to_string()
+                } else {
+                    String::new()
+                }
+            };
             return Ok(Some(ChatConversation {
                 source: self.source_id.clone(),
                 conv_id: conv_id.to_string(),
@@ -2065,6 +2085,7 @@ impl SourceSession for WeChatSession {
                     ConvKind::Direct
                 },
                 title: contact.display_name.clone(),
+                nick_name,
                 peer_id: if is_group {
                     String::new()
                 } else {
