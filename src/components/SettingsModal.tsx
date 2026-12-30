@@ -41,7 +41,9 @@ import type {
   UpdateCheck,
   WeChatKeyStatusView,
 } from '../../shared/api';
+import { confirmDialog } from './ConfirmDialog';
 import { Segmented } from './Segmented';
+import { Select } from './Select';
 import { Toggle } from './Toggle';
 import { InfoTip } from './InfoTip';
 import { ScrollArea } from './ScrollArea';
@@ -125,13 +127,15 @@ export function SettingsModal() {
   const [keyStatus, setKeyStatus] = useState<WeChatKeyStatusView | null>(null);
   const [loadingKeyStatus, setLoadingKeyStatus] = useState(false);
   const [clearingKeys, setClearingKeys] = useState(false);
+  const [resettingCursor, setResettingCursor] = useState(false);
   const wasOpenRef = useRef(false);
+  const confirmingActionRef = useRef(false);
   const probeReqRef = useRef(0);
   const modelsReqRef = useRef(0);
   const dirPickSessionRef = useRef(0);
   const keyStatusReqRef = useRef(0);
 
-  const busyModal = savingModel || savingSource || clearingAudit || capturingKeys || clearingKeys;
+  const busyModal = savingModel || savingSource || clearingAudit || capturingKeys || clearingKeys || resettingCursor;
 
   useEffect(() => {
     if (!open) {
@@ -383,9 +387,20 @@ export function SettingsModal() {
   };
 
   const handleClearKeys = async () => {
-    if (!window.confirm('确定清除本机缓存的微信数据库解密密钥吗？清除后需要重新采集密钥才能读取本地微信消息。')) {
-      return;
+    if (clearingKeys || confirmingActionRef.current) return;
+    confirmingActionRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog({
+        title: '清除微信密钥',
+        message: '确定清除本机缓存的微信数据库解密密钥吗？清除后需要重新采集密钥才能读取本地微信消息。',
+        confirmLabel: '清除密钥',
+        tone: 'danger',
+      });
+    } finally {
+      confirmingActionRef.current = false;
     }
+    if (!confirmed) return;
     setClearingKeys(true);
     try {
       const view = await rpc<WeChatKeyStatusView>('source.clearKeys');
@@ -515,17 +530,13 @@ export function SettingsModal() {
                   </label>
                   <label>
                     思考强度
-                    <select
-                      className="select"
+                    <Select
+                      variant="block"
+                      ariaLabel="思考强度"
                       value={thinking}
-                      onChange={(e) => setThinking(e.target.value as ThinkingMode)}
-                    >
-                      {THINKING_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(v) => setThinking(v as ThinkingMode)}
+                      options={THINKING_OPTIONS}
+                    />
                   </label>
                 </div>
 
@@ -826,19 +837,32 @@ export function SettingsModal() {
                         className="btn sm"
                         disabled={clearingAudit}
                         onClick={() => {
-                          if (
-                            !window.confirm('确定清空本机保存的分诊与分析审计日志吗？不会影响任务列表和微信原消息。')
-                          ) {
-                            return;
-                          }
-                          setClearingAudit(true);
-                          void rpc('audit.clear')
-                            .then(() => {
+                          if (clearingAudit || confirmingActionRef.current) return;
+                          confirmingActionRef.current = true;
+                          void (async () => {
+                            let confirmed = false;
+                            try {
+                              confirmed = await confirmDialog({
+                                title: '清空审计日志',
+                                message: '确定清空本机保存的分诊与分析审计日志吗？不会影响任务列表和微信原消息。',
+                                confirmLabel: '清空日志',
+                                tone: 'danger',
+                              });
+                            } finally {
+                              confirmingActionRef.current = false;
+                            }
+                            if (!confirmed) return;
+                            setClearingAudit(true);
+                            try {
+                              await rpc('audit.clear');
                               setAuditStats({ triageLogCount: 0, detectionRunCount: 0 });
                               toast('已清空本机审计日志', 'info');
-                            })
-                            .catch((e) => toast(`清空失败：${String(e)}`, 'error'))
-                            .finally(() => setClearingAudit(false));
+                            } catch (e) {
+                              toast(`清空失败：${String(e)}`, 'error');
+                            } finally {
+                              setClearingAudit(false);
+                            }
+                          })();
                         }}
                       >
                         <Trash2 size={12} />
@@ -872,14 +896,33 @@ export function SettingsModal() {
                     <button
                       type="button"
                       className="btn sm"
-                      disabled={capturingKeys}
+                      disabled={capturingKeys || resettingCursor}
                       onClick={() => {
-                        if (window.confirm('确定将同步游标推进到当前最新时间吗？此时间之前的历史消息将不再被扫描。')) {
-                          void resetCursor();
-                        }
+                        if (resettingCursor || confirmingActionRef.current) return;
+                        confirmingActionRef.current = true;
+                        void (async () => {
+                          let confirmed = false;
+                          try {
+                            confirmed = await confirmDialog({
+                              title: '推进同步游标',
+                              message: '确定将同步游标推进到当前最新时间吗？此时间之前的历史消息将不再被扫描。',
+                              confirmLabel: '推进到最新',
+                              tone: 'warning',
+                            });
+                          } finally {
+                            confirmingActionRef.current = false;
+                          }
+                          if (!confirmed) return;
+                          setResettingCursor(true);
+                          try {
+                            await resetCursor();
+                          } finally {
+                            setResettingCursor(false);
+                          }
+                        })();
                       }}
                     >
-                      游标推进到最新
+                      {resettingCursor ? '推进中...' : '游标推进到最新'}
                     </button>
                   </div>
                 </div>
