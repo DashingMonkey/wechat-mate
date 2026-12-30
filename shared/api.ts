@@ -1,0 +1,353 @@
+export type ThemePref = 'system' | 'light' | 'dark';
+export type Accent = 'jade' | 'amber' | 'slate' | 'rose';
+export type Page = 'desk' | 'projects' | 'bindings';
+export type SettingsTab = 'providers' | 'triage' | 'source' | 'appearance';
+export type BindingKind = 'group' | 'direct';
+export type ConversationType = 'group' | 'single';
+export type ThinkingMode = 'default' | 'disabled' | 'enabled' | 'low' | 'medium' | 'high';
+export type TaskIntent = 'bug' | 'field' | 'feasibility' | 'sql' | 'general' | 'chitchat';
+export type TodoStatus = 'pending' | 'detecting' | 'reviewing' | 'failed' | 'stopped' | 'done' | 'voided' | 'ignored';
+export type Trigger = 'mention' | 'direct' | 'mention_all' | 'followup' | (string & {});
+
+export interface SourceConfig {
+  id: string;
+  platform: string;
+  enabled: boolean;
+  pollIntervalSecs: number;
+  options: Record<string, unknown>;
+}
+
+export interface Settings {
+  theme: ThemePref;
+  accent: Accent;
+  wechatDir: string;
+  wxid: string;
+  pollIntervalSecs: number;
+  sources?: SourceConfig[];
+  fallbackAllProjects: boolean;
+  autoMergeFollowups: boolean;
+  filterChitchat: boolean;
+  minimizeToTray: boolean;
+  auditEnabled: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  aliases: string[];
+  path: string;
+  notes: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectSaveInput {
+  id?: string | null;
+  name: string;
+  aliases: string[];
+  path: string;
+  notes: string;
+}
+
+export interface Binding {
+  id: string;
+  source?: string;
+  kind: BindingKind;
+  targetId: string;
+  targetName: string;
+  projectIds: string[];
+  /** 通过「复制答案时提示添加」沉淀的关联项目 ID */
+  autoProjectIds: string[];
+  hint: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BindingSaveInput {
+  id?: string | null;
+  source?: string | null;
+  kind: BindingKind;
+  targetId: string;
+  targetName: string;
+  projectIds: string[];
+  hint: string;
+  enabled: boolean;
+}
+
+export interface ModelInfo {
+  presetId: string;
+  baseUrl: string;
+  model: string;
+  thinking: ThinkingMode;
+  maxRounds: number;
+  timeoutSecs: number;
+  hasKey: boolean;
+  requiresKey?: boolean;
+}
+
+export interface ModelSaveInput {
+  presetId: string;
+  baseUrl: string;
+  model: string;
+  thinking: ThinkingMode;
+  timeoutSecs: number;
+  apiKey?: string;
+  clearKey?: boolean;
+}
+
+export interface ModelProbeInput {
+  presetId?: string;
+  baseUrl?: string;
+  model?: string;
+  timeoutSecs?: number;
+  apiKey?: string;
+  /** 为 true 时忽略本地已保存的 Key（例如点选清除后尚未保存或切换不同源前测活） */
+  ignoreStoredKey?: boolean;
+}
+
+export interface ModelProbe {
+  ok: boolean;
+  message: string;
+  latencyMs: number | null;
+}
+
+export interface RemoteModelInfo {
+  id: string;
+  contextTokens?: number | null;
+}
+
+export interface ConversationInfo {
+  source?: string;
+  cid: string;
+  type: ConversationType;
+  title: string;
+  otherUid: string;
+  memberCount: number;
+  lastModify: number;
+}
+
+export interface TaskMessage {
+  id: string;
+  taskId: string;
+  source?: string;
+  cid?: string;
+  msgId?: string;
+  msgKey: string;
+  senderId: string | number;
+  senderName: string;
+  isMine: boolean;
+  content: string;
+  replyBody?: string;
+  /** 该消息附带的本地图片路径（会随消息发送给多模态模型） */
+  images?: string[];
+  msgTime: number;
+  autoMerged: boolean;
+}
+
+export interface TodoImageData {
+  dataUrl: string;
+  mime: string;
+  bytes: number;
+}
+
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  cachedInputTokens?: number;
+  reasoningTokens?: number;
+}
+
+export interface ToolTraceEntry {
+  tool: string;
+  project: string;
+  args: string;
+  resultSummary: string;
+}
+
+export interface Todo {
+  id: string;
+  source?: string;
+  msgKey: string;
+  msgId: string | number;
+  cid: string;
+  convType: ConversationType;
+  convTitle: string;
+  senderId: string | number;
+  senderName: string;
+  title: string;
+  intent: TaskIntent;
+  projectPath: string;
+  projectIds: string[];
+  routingMode: 'bound' | 'fallback' | 'manual' | 'unassigned' | (string & {});
+  routingReason: string;
+  content: string;
+  /** 触发消息附带的本地图片路径 */
+  images?: string[];
+  msgTime: number;
+  trigger: Trigger;
+  status: TodoStatus;
+  error: string | null;
+  reportMd: string | null;
+  replyDraft: string | null;
+  sqlSnippet: string | null;
+  toolTrace: ToolTraceEntry[];
+  messages: TaskMessage[];
+  durationMs: number | null;
+  usage?: TokenUsage | null;
+  usageModel?: string;
+  createdAt: number;
+  updatedAt: number;
+  copiedAt: number | null;
+  completedAt: number | null;
+  customPrompt: string;
+  contextSummary: string;
+}
+
+export interface SourceStatus {
+  sourceId?: string;
+  platform?: string;
+  configured: boolean;
+  dir: string | null;
+  version: string | null;
+  uid: string | null;
+  ok: boolean;
+  error: string | null;
+  paused: boolean;
+  pauseReason: string | null;
+  lastSyncAt: number | null;
+  lastSyncError: string | null;
+  conversationCount: number;
+  messageCount: number;
+  latestMessageAt: number | null;
+  cursorMs: number | null;
+  fingerprint: string | null;
+  keyState?: 'ready' | 'partial' | 'stale' | 'missing' | (string & {}) | null;
+  readableDbs?: number | null;
+  totalDbs?: number | null;
+  missingOrStaleDbs?: number | null;
+}
+
+export interface DbKeyDetail {
+  relPath: string;
+  status: 'plaintext' | 'valid' | 'stale' | 'missing' | (string & {});
+  required: boolean;
+}
+
+export interface KeyCoverageReport {
+  keyState: 'ready' | 'partial' | 'stale' | 'missing' | (string & {});
+  readable: number;
+  missingOrStale: number;
+  total: number;
+  optionalReadable: number;
+  optionalTotal: number;
+  hasStoredKeys?: boolean;
+  details: DbKeyDetail[];
+}
+
+export interface WeChatKeyStatusView {
+  detected: boolean;
+  accountDir: string | null;
+  dataRoot: string | null;
+  wxid: string | null;
+  availableAccounts: string[];
+  wechatRunning: boolean;
+  captureHint: string;
+  coverage: KeyCoverageReport;
+  error: string | null;
+}
+
+export interface WeChatKeyCaptureResult {
+  wxid: string;
+  captured: number;
+  pendingRequired: number;
+  pendingOptional: number;
+  timedOut: boolean;
+  coverage: KeyCoverageReport;
+  message: string;
+}
+
+export interface Bootstrap {
+  settings: Settings;
+  projects: Project[];
+  bindings: Binding[];
+  todos: Todo[];
+  conversations: ConversationInfo[];
+  source: SourceStatus;
+  sources?: SourceStatus[];
+  model: ModelInfo;
+  cursorMs: number | null;
+  appVersion: string;
+}
+
+export interface PickDirectoryResult {
+  path: string | null;
+}
+
+export interface OkResult {
+  ok: boolean;
+}
+
+/** 检查更新结果（参考 Collate）：unconfigured | current | available。 */
+export interface UpdateCheck {
+  state: 'unconfigured' | 'current' | 'available';
+  version?: string;
+  url?: string;
+  notes?: string;
+}
+
+export interface AuditStats {
+  triageLogCount: number;
+  detectionRunCount: number;
+}
+
+export interface AuditConversationSummary {
+  source?: string;
+  cid: string;
+  type: ConversationType;
+  title: string;
+  otherUid: string;
+  messageCount: number;
+  myMessageCount: number;
+  todoCount: number;
+  triageCount: number;
+  lastMessageAt: number;
+  boundProjectNames: string[];
+}
+
+export interface AuditExportTarget {
+  source: string;
+  cid: string;
+}
+
+export interface AuditExportInput {
+  cids: string[];
+  targets?: AuditExportTarget[];
+  days: number;
+  redact: boolean;
+  redactProjects: boolean;
+  includeBots: boolean;
+  compact?: boolean;
+  mode?: 'save' | 'copy';
+}
+
+export interface AuditTodoExportInput {
+  todoId: string;
+  redact: boolean;
+  redactProjects: boolean;
+  mode?: 'save' | 'copy';
+}
+
+export interface AuditExportResult {
+  markdown: string;
+  suggestedFilename: string;
+  conversationCount: number;
+  messageCount: number;
+  todoCount: number;
+  triageCount: number;
+  detectionRunCount: number;
+  savedPath?: string | null;
+  savedDir?: string | null;
+  cancelled?: boolean;
+}

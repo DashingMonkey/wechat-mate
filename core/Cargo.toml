@@ -1,0 +1,64 @@
+[package]
+name = "wechat-mate-core"
+version.workspace = true
+edition = "2024"
+license = "MIT"
+description = "WeChatMate（微信搭子）领域核心：微信 4.x 本地 SQLCipher 只读解密、消息识别、项目路由、待办存储与只读 AI 分析"
+
+[features]
+default = ["source-wechat"]
+source-wechat = [
+    "dep:aes",
+    "dep:cbc",
+    "dep:hmac",
+    "dep:sha2",
+    "dep:pbkdf2",
+    "dep:md-5",
+    "dep:hex",
+    "dep:ruzstd",
+]
+
+[[example]]
+name = "scan"
+required-features = ["source-wechat"]
+
+[[test]]
+name = "e2e"
+required-features = ["source-wechat"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+aes = { version = "0.8", features = ["zeroize"], optional = true }
+cbc = { version = "0.1", optional = true }
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"], optional = true }
+md-5 = { version = "0.10", optional = true }
+hex = { version = "0.4", optional = true }
+ruzstd = { version = "0.8", optional = true }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+aho-corasick = "1"
+ignore = "0.4"
+dirs = "7"
+thiserror = "2"
+url = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+aes-gcm = "0.10"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

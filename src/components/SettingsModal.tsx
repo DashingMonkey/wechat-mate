@@ -1,0 +1,1178 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Database,
+  Eye,
+  EyeOff,
+  FileDown,
+  FolderOpen,
+  KeyRound,
+  Palette,
+  Plus,
+  Power,
+  RefreshCw,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { isTauriRuntime, rpc } from '../bridge';
+import {
+  ACCENT_THEMES,
+  PROVIDER_PRESETS,
+  THINKING_OPTIONS,
+  formatRelativeTime,
+  isLoopbackBaseUrl,
+  presetById,
+  sameApiOrigin,
+} from '../lib';
+import { useApp } from '../state';
+import type {
+  AuditStats,
+  ModelProbe,
+  PickDirectoryResult,
+  RemoteModelInfo,
+  SettingsTab,
+  ThemePref,
+  ThinkingMode,
+  UpdateCheck,
+  WeChatKeyStatusView,
+} from '../../shared/api';
+import { Segmented } from './Segmented';
+import { Toggle } from './Toggle';
+import { InfoTip } from './InfoTip';
+import { ScrollArea } from './ScrollArea';
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'providers', label: '模型服务' },
+  { id: 'triage', label: '分诊与路由' },
+  { id: 'source', label: '微信数据源' },
+  { id: 'appearance', label: '外观与托盘' },
+];
+
+function formatContextTokens(tokens: number | null | undefined): string {
+  if (!tokens || tokens <= 0) return '';
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}K`;
+  }
+  return String(tokens);
+}
+
+function chatEndpointPreview(baseUrl: string): string {
+  const trimmed = baseUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return `${trimmed}/chat/completions`;
+}
+
+export function SettingsModal() {
+  const open = useApp((s) => s.settingsOpen);
+  const tab = useApp((s) => s.settingsTab);
+  const setTab = useApp((s) => s.setSettingsTab);
+  const close = useApp((s) => s.closeSettings);
+  const settings = useApp((s) => s.settings);
+  const model = useApp((s) => s.model);
+  const source = useApp((s) => s.source);
+  const refreshingSource = useApp((s) => s.refreshingSource);
+  const capturingKeys = useApp((s) => s.capturingKeys);
+  const appVersion = useApp((s) => s.appVersion);
+  const saveSettings = useApp((s) => s.saveSettings);
+  const saveModel = useApp((s) => s.saveModel);
+  const probeModel = useApp((s) => s.probeModel);
+  const fetchRemoteModels = useApp((s) => s.fetchRemoteModels);
+  const refreshSource = useApp((s) => s.refreshSource);
+  const captureWechatKeys = useApp((s) => s.captureWechatKeys);
+  const cancelWechatKeyCapture = useApp((s) => s.cancelWechatKeyCapture);
+  const resetCursor = useApp((s) => s.resetCursor);
+  const loadApp = useApp((s) => s.load);
+  const openAuditExport = useApp((s) => s.openAuditExport);
+  const toast = useApp((s) => s.toast);
+
+  const [auditStats, setAuditStats] = useState<AuditStats | null>(null);
+  const [clearingAudit, setClearingAudit] = useState(false);
+
+  // Model draft state
+  const [presetId, setPresetId] = useState(model.presetId);
+  const [baseUrl, setBaseUrl] = useState(model.baseUrl);
+  const [modelName, setModelName] = useState(model.model);
+  const [thinking, setThinking] = useState<ThinkingMode>(model.thinking);
+  const [timeoutSecs, setTimeoutSecs] = useState(String(model.timeoutSecs));
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [clearKey, setClearKey] = useState(false);
+  const [savingModel, setSavingModel] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeRes, setProbeRes] = useState<ModelProbe | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [remoteModels, setRemoteModels] = useState<RemoteModelInfo[]>([]);
+  const [manualModel, setManualModel] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // WeChat draft state
+  const [wechatDir, setWechatDir] = useState(settings.wechatDir);
+  const [wxid, setWxid] = useState(settings.wxid);
+  const [pollSecs, setPollSecs] = useState(String(settings.pollIntervalSecs));
+  const [savingSource, setSavingSource] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<WeChatKeyStatusView | null>(null);
+  const [loadingKeyStatus, setLoadingKeyStatus] = useState(false);
+  const [clearingKeys, setClearingKeys] = useState(false);
+  const wasOpenRef = useRef(false);
+  const probeReqRef = useRef(0);
+  const modelsReqRef = useRef(0);
+  const dirPickSessionRef = useRef(0);
+  const keyStatusReqRef = useRef(0);
+
+  const busyModal = savingModel || savingSource || clearingAudit || capturingKeys || clearingKeys;
+
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      probeReqRef.current += 1;
+      modelsReqRef.current += 1;
+      dirPickSessionRef.current += 1;
+      keyStatusReqRef.current += 1;
+      setProbing(false);
+      setFetchingModels(false);
+      setLoadingKeyStatus(false);
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    setPresetId(model.presetId);
+    setBaseUrl(model.baseUrl);
+    setModelName(model.model);
+    setThinking(model.thinking);
+    setTimeoutSecs(String(model.timeoutSecs));
+    setApiKey('');
+    setShowKey(false);
+    setClearKey(false);
+    // 仅在弹窗新打开时重置探测结果与拉取到的模型列表，保存模型后不再误清空
+    if (justOpened) {
+      setProbeRes(null);
+      setRemoteModels([]);
+      setManualModel('');
+    }
+  }, [open, model.presetId, model.baseUrl, model.model, model.thinking, model.timeoutSecs, model.hasKey]);
+
+  useEffect(() => {
+    if (!open) return;
+    setWechatDir(settings.wechatDir);
+    setWxid(settings.wxid);
+    setPollSecs(String(settings.pollIntervalSecs));
+  }, [open, settings.wechatDir, settings.wxid, settings.pollIntervalSecs]);
+
+  const reloadKeyStatus = async (silent = false) => {
+    const reqId = ++keyStatusReqRef.current;
+    setLoadingKeyStatus(true);
+    try {
+      const res = await rpc<WeChatKeyStatusView>('source.keyStatus');
+      if (reqId === keyStatusReqRef.current) {
+        setKeyStatus(res);
+      }
+    } catch (e) {
+      if (reqId === keyStatusReqRef.current && !silent) {
+        toast(`读取微信密钥状态失败：${String(e)}`, 'error');
+      }
+    } finally {
+      if (reqId === keyStatusReqRef.current) {
+        setLoadingKeyStatus(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open || tab !== 'source') return;
+    void reloadKeyStatus(true);
+  }, [open, tab, settings.wechatDir, settings.wxid, source.keyState, source.readableDbs]);
+
+  useEffect(() => {
+    if (!open || tab !== 'triage' || !settings.auditEnabled) return;
+    let active = true;
+    void rpc<AuditStats>('audit.stats')
+      .then((st) => {
+        if (active) setAuditStats(st);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, tab, settings.auditEnabled]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (!busyModal) close();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, close, busyModal]);
+
+  const activePreset = presetById(presetId);
+  const endpointPreview = chatEndpointPreview(baseUrl);
+  const sameOriginAsSaved = sameApiOrigin(model.baseUrl, baseUrl);
+  const storedKeyApplies = Boolean(model.hasKey) && sameOriginAsSaved;
+  const keyReady = (storedKeyApplies && !clearKey) || Boolean(apiKey.trim()) || isLoopbackBaseUrl(baseUrl);
+
+  const remoteCtxMap = useMemo(() => new Map(remoteModels.map((m) => [m.id, m.contextTokens])), [remoteModels]);
+
+  const modelChoices = useMemo(
+    () =>
+      Array.from(
+        new Set([...remoteModels.map((m) => m.id), ...activePreset.models, ...(modelName ? [modelName] : [])]),
+      ),
+    [remoteModels, activePreset.models, modelName],
+  );
+
+  if (!open) return null;
+
+  const tryClose = () => {
+    if (busyModal) return;
+    close();
+  };
+
+  const selectPreset = (id: string) => {
+    const p = presetById(id);
+    // 切换服务商时立即清空已输入 Key 并作废在途探活/拉模型请求，严禁将 A 厂商 Key 带入 B 厂商
+    probeReqRef.current += 1;
+    modelsReqRef.current += 1;
+    setProbing(false);
+    setFetchingModels(false);
+    setPresetId(p.id);
+    setBaseUrl(p.baseUrl);
+    setModelName(p.defaultModel || '');
+    setApiKey('');
+    setClearKey(false);
+    setShowKey(false);
+    setRemoteModels([]);
+    setProbeRes(null);
+    setManualModel('');
+  };
+
+  const addManualModel = () => {
+    const id = manualModel.trim();
+    if (!id) return;
+    setModelName(id);
+    setManualModel('');
+  };
+
+  const parseIntegerInRange = (raw: string, min: number, max: number, label: string): number | null => {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      toast(`${label}须为 ${min}~${max} 之间的整数`, 'error');
+      return null;
+    }
+    const n = Number(trimmed);
+    if (!Number.isSafeInteger(n) || n < min || n > max) {
+      toast(`${label}须在 ${min}~${max} 秒之间`, 'error');
+      return null;
+    }
+    return n;
+  };
+
+  const handleSaveModel = async () => {
+    const parsedTimeout = parseIntegerInRange(timeoutSecs, 15, 600, '单轮超时');
+    if (parsedTimeout === null) return;
+    setSavingModel(true);
+    try {
+      const saved = await saveModel({
+        presetId,
+        baseUrl: baseUrl.trim(),
+        model: modelName.trim(),
+        thinking,
+        timeoutSecs: parsedTimeout,
+        apiKey: apiKey.trim() || undefined,
+        clearKey: clearKey || (!sameOriginAsSaved && !apiKey.trim()),
+      });
+      setTimeoutSecs(String(saved.timeoutSecs));
+      setApiKey('');
+      setClearKey(false);
+      setShowKey(false);
+    } catch (e) {
+      toast(String(e), 'error');
+    } finally {
+      setSavingModel(false);
+    }
+  };
+
+  const handleProbe = async () => {
+    const parsedTimeout = parseIntegerInRange(timeoutSecs, 15, 600, '单轮超时');
+    if (parsedTimeout === null) return;
+    const reqId = ++probeReqRef.current;
+    setProbing(true);
+    setProbeRes(null);
+    try {
+      const res = await probeModel({
+        presetId,
+        baseUrl: baseUrl.trim(),
+        model: modelName.trim(),
+        timeoutSecs: parsedTimeout,
+        apiKey: apiKey.trim() || undefined,
+        ignoreStoredKey: clearKey || !sameOriginAsSaved,
+      });
+      if (reqId !== probeReqRef.current) return;
+      setProbeRes(res);
+    } catch (e) {
+      if (reqId !== probeReqRef.current) return;
+      setProbeRes({ ok: false, message: String(e), latencyMs: null });
+    } finally {
+      if (reqId === probeReqRef.current) {
+        setProbing(false);
+      }
+    }
+  };
+
+  const handleFetchModels = async () => {
+    const reqId = ++modelsReqRef.current;
+    setFetchingModels(true);
+    try {
+      const list = await fetchRemoteModels({
+        presetId,
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim() || undefined,
+        ignoreStoredKey: clearKey || !sameOriginAsSaved,
+      });
+      if (reqId !== modelsReqRef.current) return;
+      setRemoteModels(list);
+      toast(`已拉取 ${list.length} 个可用模型`, 'success');
+    } catch (e) {
+      if (reqId !== modelsReqRef.current) return;
+      toast(`拉取模型列表失败：${String(e)}`, 'error');
+    } finally {
+      if (reqId === modelsReqRef.current) {
+        setFetchingModels(false);
+      }
+    }
+  };
+
+  const pickWechatDir = async () => {
+    const session = dirPickSessionRef.current;
+    try {
+      const res = await rpc<PickDirectoryResult>('app.pickDirectory', {
+        initial: wechatDir || keyStatus?.accountDir || keyStatus?.dataRoot || undefined,
+      });
+      if (session !== dirPickSessionRef.current) return;
+      if (res.path) setWechatDir(res.path);
+    } catch (e) {
+      if (session === dirPickSessionRef.current) toast(String(e), 'error');
+    }
+  };
+
+  const sourceDraftDirty = wechatDir.trim() !== settings.wechatDir.trim() || wxid.trim() !== settings.wxid.trim();
+
+  const handleCaptureKeys = async () => {
+    if (sourceDraftDirty) {
+      toast('微信目录或账号有未保存修改，请先点击「保存监听设置」后再采集密钥', 'warning');
+      return;
+    }
+    const res = await captureWechatKeys();
+    if (res) {
+      await reloadKeyStatus(true);
+    }
+  };
+
+  const handleClearKeys = async () => {
+    if (!window.confirm('确定清除本机缓存的微信数据库解密密钥吗？清除后需要重新采集密钥才能读取本地微信消息。')) {
+      return;
+    }
+    setClearingKeys(true);
+    try {
+      const view = await rpc<WeChatKeyStatusView>('source.clearKeys');
+      keyStatusReqRef.current += 1;
+      setKeyStatus(view);
+      await loadApp();
+      toast('已清除缓存的微信密钥', 'info');
+    } catch (e) {
+      toast(`清除密钥失败：${String(e)}`, 'error');
+    } finally {
+      setClearingKeys(false);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const result = await rpc<UpdateCheck>('app.checkUpdates');
+      if (result.state === 'available') {
+        toast(result.notes || '退出应用后手动替换程序，本机用户数据会保留。', 'info', {
+          title: `发现新版本 ${result.version ?? ''}`,
+          ttl: 0,
+          action: {
+            label: '打开下载页',
+            run: () => {
+              if (!result.url) return;
+              void rpc('app.openExternal', { url: result.url }).catch((e) => toast(String(e), 'error'));
+            },
+          },
+        });
+      } else {
+        toast(result.state === 'unconfigured' ? '尚未配置发布源。' : '暂无适用的新版本。', 'info');
+      }
+    } catch (e) {
+      toast(`检查更新失败：${String(e)}`, 'error');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop settings-backdrop" onMouseDown={tryClose}>
+      <div
+        className="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="AI 引擎与设置"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <header className="settings-modal-head">
+          <div className="settings-modal-title">
+            <span className="settings-modal-mark">
+              <Settings2 size={15} />
+            </span>
+            <h2>AI 引擎与设置</h2>
+            <span className="readonly-tag">
+              <ShieldCheck size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
+              只读工具沙箱
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="关闭设置"
+            title="关闭（Esc）"
+            disabled={busyModal}
+            onClick={tryClose}
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className={tab === item.id ? 'active' : ''}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="settings-modal-body">
+          {tab === 'providers' && (
+            <div className="provider-layout">
+              <ScrollArea layout="fill" visibility="subtle" viewportClassName="provider-list">
+                <div className="provider-section-label">当前模型服务</div>
+                <button type="button" className="selected">
+                  <span className="provider-item-head">
+                    <span className={`provider-dot ${keyReady ? 'ok' : 'warn'}`} />
+                    <strong>{activePreset.name}</strong>
+                  </span>
+                  <small>{model.model || '未选择模型'}</small>
+                </button>
+
+                <div className="preset-buttons">
+                  <div className="preset-label">新增 / 切换服务商</div>
+                  {PROVIDER_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={presetId === p.id ? 'selected' : ''}
+                      onClick={() => selectPreset(p.id)}
+                      title={p.hint}
+                    >
+                      <Plus size={12} />
+                      <span>{p.name}</span>
+                      <span className="preset-tag">{p.tag}</span>
+                    </button>
+                  ))}
+                </div>
+              </ScrollArea>
+
+              <ScrollArea layout="fill" viewportClassName="provider-form">
+                <div className="field-pair">
+                  <label>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                      服务商
+                      <InfoTip text={activePreset.hint} />
+                    </span>
+                    <input className="mono" value={activePreset.name} readOnly />
+                  </label>
+                  <label>
+                    思考强度
+                    <select
+                      className="select"
+                      value={thinking}
+                      onChange={(e) => setThinking(e.target.value as ThinkingMode)}
+                    >
+                      {THINKING_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="secret-field">
+                  <div className="secret-field-head">
+                    <span className="secret-field-label">
+                      API Key
+                      <span className="field-hint">
+                        ·{' '}
+                        {clearKey
+                          ? '保存后清除'
+                          : storedKeyApplies
+                            ? '已保存'
+                            : isLoopbackBaseUrl(baseUrl) || !activePreset.needsKey
+                              ? '可留空'
+                              : model.hasKey && !sameOriginAsSaved
+                                ? '跨服务商需重填'
+                                : '未保存'}
+                      </span>
+                      <InfoTip text="API Key 使用 AES-256-GCM 加密保存在本机，不会回显，也不写入设置文件；切换不同服务商地址后旧 Key 不会跨源复用。" />
+                    </span>
+                  </div>
+                  <div className="secret-input-wrap">
+                    <input
+                      type={showKey ? 'text' : 'password'}
+                      className="mono"
+                      autoComplete="off"
+                      value={apiKey}
+                      onChange={(e) => {
+                        setApiKey(e.target.value);
+                        if (e.target.value) setClearKey(false);
+                      }}
+                      placeholder={
+                        clearKey
+                          ? '保存后清除'
+                          : storedKeyApplies
+                            ? '留空则保持不变'
+                            : isLoopbackBaseUrl(baseUrl) || !activePreset.needsKey
+                              ? '可留空'
+                              : 'sk-...'
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn secret-toggle-btn"
+                      title={showKey ? '隐藏 API Key' : '显示 API Key'}
+                      aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+                      onClick={() => setShowKey((v) => !v)}
+                    >
+                      {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                    {storedKeyApplies && !clearKey && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setApiKey('');
+                          setClearKey(true);
+                        }}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                  {clearKey && (
+                    <div className="secret-meta warn">
+                      <span>保存后将清除本机已保存的 API Key</span>
+                      <button type="button" className="text-button" onClick={() => setClearKey(false)}>
+                        撤销
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <label>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    Base URL
+                    {endpointPreview && <InfoTip text={`OpenAI 兼容接口地址，实际请求：${endpointPreview}`} />}
+                  </span>
+                  <input
+                    className="input mono"
+                    value={baseUrl}
+                    onChange={(e) => {
+                      const nextUrl = e.target.value;
+                      probeReqRef.current += 1;
+                      modelsReqRef.current += 1;
+                      setProbing(false);
+                      setFetchingModels(false);
+                      if (apiKey && !sameApiOrigin(baseUrl, nextUrl)) {
+                        setApiKey('');
+                        setShowKey(false);
+                      }
+                      setBaseUrl(nextUrl);
+                      if (!sameApiOrigin(model.baseUrl, nextUrl)) {
+                        setClearKey(false);
+                      }
+                    }}
+                    placeholder="https://api.deepseek.com"
+                  />
+                </label>
+
+                <section className="models-section">
+                  <div className="models-section-head">
+                    <span className="models-section-title">
+                      可用模型
+                      <span className="count-tag">{modelChoices.length}</span>
+                    </span>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={fetchingModels || !baseUrl.trim()}
+                      onClick={() => void handleFetchModels()}
+                    >
+                      <RefreshCw size={12} className={fetchingModels ? 'spin' : ''} />
+                      {fetchingModels ? '拉取中...' : '拉取模型列表'}
+                    </button>
+                  </div>
+                  <div className="enabled-models">
+                    {modelChoices.length === 0 && <div className="models-empty">暂无可用模型</div>}
+                    {modelChoices.map((id) => {
+                      const selected = modelName === id;
+                      const ctxLabel = formatContextTokens(remoteCtxMap.get(id));
+                      return (
+                        <div key={id} className={`model-card${selected ? ' is-default' : ''}`}>
+                          <div className="model-row">
+                            <button
+                              type="button"
+                              className="model-pick"
+                              title={selected ? '当前默认模型' : '设为默认模型'}
+                              onClick={() => setModelName(id)}
+                            >
+                              <span className={`model-radio${selected ? ' on' : ''}`}>
+                                {selected && <Check size={10} />}
+                              </span>
+                              <span className="model-id mono">{id}</span>
+                              {ctxLabel && <span className="model-cap-tag remote">{ctxLabel}</span>}
+                              {activePreset.supportsThinking && <span className="model-cap-tag accent">思考</span>}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="manual-model-row">
+                      <input
+                        className="input mono"
+                        value={manualModel}
+                        onChange={(e) => setManualModel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addManualModel();
+                          }
+                        }}
+                        placeholder={`手动添加模型，如 ${activePreset.placeholderModel || 'model-id'}`}
+                      />
+                      <button type="button" className="btn sm" onClick={addManualModel}>
+                        添加
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <div className="field-pair">
+                  <label>
+                    单轮超时（秒）
+                    <input
+                      type="number"
+                      min={15}
+                      max={600}
+                      className="input"
+                      value={timeoutSecs}
+                      onChange={(e) => setTimeoutSecs(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="form-actions">
+                  {probeRes && (
+                    <span className={`probe-result ${probeRes.ok ? 'ok' : 'fail'}`} title={probeRes.message}>
+                      {probeRes.ok && <CheckCircle2 size={13} />}
+                      {probeRes.message}
+                      {probeRes.latencyMs ? `（${probeRes.latencyMs}ms）` : ''}
+                    </span>
+                  )}
+                  <span className="spacer" />
+                  <button type="button" className="btn" disabled={probing} onClick={() => void handleProbe()}>
+                    {probing ? '测试中...' : '测试连通性'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={savingModel}
+                    onClick={() => void handleSaveModel()}
+                  >
+                    {savingModel ? '保存中...' : '保存模型配置'}
+                  </button>
+                </div>
+              </ScrollArea>
+            </div>
+          )}
+
+          {tab === 'triage' && (
+            <ScrollArea layout="fill" viewportClassName="tab-pane">
+              <section className="settings-section">
+                <div className="section-head">
+                  <h2 className="section-title">
+                    <Sparkles size={16} style={{ color: 'var(--accent)' }} />
+                    AI 分诊、兜底路由与讨论归并
+                  </h2>
+                </div>
+
+                <div className="setting-toggle-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <span style={{ fontWeight: 600 }}>允许全量项目库兜底路由</span>
+                    <InfoTip text="当会话未绑定项目或关联项目里找不到相关资料时，让 AI 查看所有项目名、别名和备注进行跨库定位。" />
+                  </div>
+                  <Toggle
+                    checked={settings.fallbackAllProjects}
+                    onChange={(v) => void saveSettings({ fallbackAllProjects: v })}
+                    label="允许全量项目库兜底路由"
+                  />
+                </div>
+
+                <div className="setting-toggle-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <span style={{ fontWeight: 600 }}>自动归并同一会话的后续讨论</span>
+                    <InfoTip text="将未完成任务上下文提供给 AI，把对方后续补充或你自己的跟进回复自动归并到原任务时间线。" />
+                  </div>
+                  <Toggle
+                    checked={settings.autoMergeFollowups}
+                    onChange={(v) => void saveSettings({ autoMergeFollowups: v })}
+                    label="自动归并同一会话的后续讨论"
+                  />
+                </div>
+
+                <div className="setting-toggle-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <span style={{ fontWeight: 600 }}>自动过滤寒暄与纯确认消息</span>
+                    <InfoTip text="如「收到」「谢谢」「好的」等非待办消息不进入进行中队列。" />
+                  </div>
+                  <Toggle
+                    checked={settings.filterChitchat}
+                    onChange={(v) => void saveSettings({ filterChitchat: v })}
+                    label="自动过滤寒暄与纯确认消息"
+                  />
+                </div>
+
+                <div className="routing-banner" style={{ marginTop: 12 }}>
+                  <span>
+                    数据外传提示：使用云端模型时，AI 分诊会附带当前会话近 1 小时内最多 40 条非机器人聊天记录（含未
+                    @你的成员发言）作为上下文；代码分析阶段仅读取已授权项目目录内的非隐藏文件。
+                  </span>
+                </div>
+              </section>
+
+              <section className="settings-section" style={{ marginTop: 16 }}>
+                <div className="section-head">
+                  <h2 className="section-title">
+                    <SlidersHorizontal size={16} style={{ color: 'var(--accent)' }} />
+                    高级选项
+                  </h2>
+                </div>
+
+                <div className="setting-toggle-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <span style={{ fontWeight: 600 }}>开启诊断审计</span>
+                    <InfoTip text="默认关闭。开启后会在本机记录规则拦截、AI 分诊与原版回复快照（自动保留近 30 天），并在界面中显示复盘导出按钮，便于排查漏触发与优化提示词。" />
+                  </div>
+                  <Toggle
+                    checked={settings.auditEnabled}
+                    onChange={(v) => void saveSettings({ auditEnabled: v })}
+                    label="开启诊断审计"
+                  />
+                </div>
+
+                {settings.auditEnabled && (
+                  <div className="audit-settings-panel">
+                    <div className="audit-settings-meta">
+                      {auditStats
+                        ? `本机已记录 ${auditStats.triageLogCount} 条分诊/规则流水 · ${auditStats.detectionRunCount} 次分析快照（自动清理 30 天前）`
+                        : '已开启本地审计：自动记录分诊流水与 AI 原版回复快照（保留近 30 天）'}
+                    </div>
+                    <div className="audit-settings-actions">
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => {
+                          close();
+                          openAuditExport();
+                        }}
+                      >
+                        <FileDown size={13} />
+                        批量导出复盘 (.md)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={clearingAudit}
+                        onClick={() => {
+                          if (
+                            !window.confirm('确定清空本机保存的分诊与分析审计日志吗？不会影响任务列表和微信原消息。')
+                          ) {
+                            return;
+                          }
+                          setClearingAudit(true);
+                          void rpc('audit.clear')
+                            .then(() => {
+                              setAuditStats({ triageLogCount: 0, detectionRunCount: 0 });
+                              toast('已清空本机审计日志', 'info');
+                            })
+                            .catch((e) => toast(`清空失败：${String(e)}`, 'error'))
+                            .finally(() => setClearingAudit(false));
+                        }}
+                      >
+                        <Trash2 size={12} />
+                        {clearingAudit ? '清空中...' : '清空审计日志'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            </ScrollArea>
+          )}
+
+          {tab === 'source' && (
+            <ScrollArea layout="fill" viewportClassName="tab-pane">
+              <section className="settings-section">
+                <div className="section-head">
+                  <h2 className="section-title">
+                    <Database size={16} style={{ color: 'var(--accent)' }} />
+                    微信 4.x 本地 SQLite 只读监听
+                  </h2>
+                  <div className="section-actions">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={refreshingSource || capturingKeys}
+                      onClick={() => void refreshSource()}
+                    >
+                      <RefreshCw size={12} className={refreshingSource ? 'spin' : ''} />
+                      {refreshingSource ? '同步中...' : '立即同步'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={capturingKeys}
+                      onClick={() => {
+                        if (window.confirm('确定将同步游标推进到当前最新时间吗？此时间之前的历史消息将不再被扫描。')) {
+                          void resetCursor();
+                        }
+                      }}
+                    >
+                      游标推进到最新
+                    </button>
+                  </div>
+                </div>
+
+                <div className="routing-banner">
+                  <span style={{ flex: 1 }}>
+                    状态：
+                    <strong>
+                      {source.paused
+                        ? source.pauseReason || '监听已暂停'
+                        : source.ok
+                          ? '已连接'
+                          : source.error || '未连接'}
+                    </strong>{' '}
+                    · 版本 {source.version || '4.x'} · 会话 {source.conversationCount} · 消息 {source.messageCount} ·
+                    上次同步 {formatRelativeTime(source.lastSyncAt)}
+                  </span>
+                </div>
+
+                <div className="wechat-key-panel">
+                  <div className="wechat-key-head">
+                    <div className="wechat-key-title">
+                      <KeyRound size={14} style={{ color: 'var(--accent)' }} />
+                      <span>本地数据库密钥（SQLCipher 4）</span>
+                      {(() => {
+                        const state = keyStatus?.coverage.keyState ?? source.keyState ?? 'missing';
+                        const readable = keyStatus?.coverage.readable ?? source.readableDbs ?? 0;
+                        const total = keyStatus?.coverage.total ?? source.totalDbs ?? 0;
+                        const tone =
+                          state === 'ready' ? 'ok' : state === 'partial' || state === 'stale' ? 'warn' : 'danger';
+                        const label =
+                          state === 'ready'
+                            ? `已就绪 ${readable}/${total}`
+                            : state === 'partial'
+                              ? `部分可用 ${readable}/${total}`
+                              : state === 'stale'
+                                ? '密钥已失效'
+                                : total > 0
+                                  ? `待采集 0/${total}`
+                                  : '未检测到数据库';
+                        return <span className={`wechat-key-badge ${tone}`}>{label}</span>;
+                      })()}
+                    </div>
+                    <div className="wechat-key-actions">
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        disabled={capturingKeys || clearingKeys}
+                        onClick={() => void handleCaptureKeys()}
+                      >
+                        <KeyRound size={12} className={capturingKeys ? 'spin' : ''} />
+                        {capturingKeys ? '正在采集密钥...' : '采集微信密钥'}
+                      </button>
+                      {capturingKeys && (
+                        <button type="button" className="btn danger sm" onClick={() => void cancelWechatKeyCapture()}>
+                          取消采集
+                        </button>
+                      )}
+                      {!capturingKeys &&
+                      (keyStatus?.coverage.hasStoredKeys ??
+                        ((keyStatus?.coverage.readable ?? 0) > 0 || keyStatus?.coverage.keyState === 'stale')) ? (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={clearingKeys}
+                          onClick={() => void handleClearKeys()}
+                        >
+                          <Trash2 size={12} />
+                          {clearingKeys ? '清除中...' : '清除密钥'}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={loadingKeyStatus || capturingKeys}
+                        onClick={() => void reloadKeyStatus()}
+                        title="重新检查本地数据库与密钥状态"
+                      >
+                        <RefreshCw size={12} className={loadingKeyStatus ? 'spin' : ''} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {keyStatus?.error ? (
+                    <div className="wechat-key-hint warn">{keyStatus.error}</div>
+                  ) : (
+                    <div className="wechat-key-hint">
+                      {keyStatus?.captureHint ||
+                        '点击「采集微信密钥」自动提取本机微信数据库密钥；密钥使用本机 AES-256-GCM 加密保存在应用凭据库中，绝不以明文落盘。'}
+                    </div>
+                  )}
+
+                  {keyStatus && keyStatus.coverage.details.length > 0 && (
+                    <div className="wechat-key-grid">
+                      {keyStatus.coverage.details.map((db) => {
+                        const tone =
+                          db.status === 'valid' || db.status === 'plaintext'
+                            ? 'ok'
+                            : db.status === 'stale'
+                              ? 'warn'
+                              : db.required
+                                ? 'danger'
+                                : 'optional';
+                        const statusText =
+                          db.status === 'valid'
+                            ? '已解锁'
+                            : db.status === 'plaintext'
+                              ? '明文'
+                              : db.status === 'stale'
+                                ? '已失效'
+                                : db.required
+                                  ? '待采集'
+                                  : '可选未采集';
+                        return (
+                          <span
+                            key={db.relPath}
+                            className={`wechat-key-chip ${tone}`}
+                            title={`${db.relPath} · ${statusText}`}
+                          >
+                            <span className="wechat-key-dot" />
+                            <span className="mono">{db.relPath}</span>
+                            <span className="wechat-key-chip-state">{statusText}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="wechat-key-foot">
+                    只读拷贝解密本地库及 WAL 事务日志，同步完成后自动销毁明文快照，绝不修改微信原文件。
+                  </div>
+                </div>
+
+                <div className="form-grid">
+                  <div className="form-field full">
+                    <label className="field-label">微信数据目录（xwechat_files 或具体账号目录）</label>
+                    <div className="input-row">
+                      <input
+                        className="input mono"
+                        value={wechatDir}
+                        onChange={(e) => setWechatDir(e.target.value)}
+                        placeholder={keyStatus?.accountDir || '留空自动扫描本地微信 4.x 账号目录'}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={capturingKeys}
+                        onClick={() => void pickWechatDir()}
+                      >
+                        <FolderOpen size={14} />
+                        选择
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label">我的微信账号（wxid）</label>
+                    <input
+                      className="input mono"
+                      list="wechat-accounts-list"
+                      value={wxid}
+                      onChange={(e) => setWxid(e.target.value)}
+                      placeholder={keyStatus?.wxid || '留空自动识别最近活跃账号'}
+                    />
+                    {keyStatus && keyStatus.availableAccounts.length > 0 && (
+                      <datalist id="wechat-accounts-list">
+                        {keyStatus.availableAccounts.map((acc) => (
+                          <option key={acc} value={acc} />
+                        ))}
+                      </datalist>
+                    )}
+                  </div>
+
+                  <div className="form-field">
+                    <label className="field-label">轮询间隔（秒）</label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={120}
+                      placeholder="3~120"
+                      className="input"
+                      value={pollSecs}
+                      onChange={(e) => setPollSecs(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-actions end">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={savingSource || capturingKeys}
+                    onClick={() => {
+                      const parsedPoll = parseIntegerInRange(pollSecs, 3, 120, '轮询间隔');
+                      if (parsedPoll === null) return;
+                      setSavingSource(true);
+                      void saveSettings({
+                        wechatDir: wechatDir.trim(),
+                        wxid: wxid.trim(),
+                        pollIntervalSecs: parsedPoll,
+                      })
+                        .then((ok) => {
+                          if (ok) {
+                            const latest = useApp.getState().settings;
+                            setWechatDir(latest.wechatDir);
+                            setWxid(latest.wxid);
+                            setPollSecs(String(latest.pollIntervalSecs));
+                            toast('已保存微信监听设置', 'success');
+                          }
+                        })
+                        .finally(() => setSavingSource(false));
+                    }}
+                  >
+                    {savingSource ? '保存中...' : '保存监听设置'}
+                  </button>
+                </div>
+              </section>
+            </ScrollArea>
+          )}
+
+          {tab === 'appearance' && (
+            <ScrollArea layout="fill" viewportClassName="tab-pane">
+              <section className="settings-section">
+                <div className="section-head">
+                  <h2 className="section-title">
+                    <Palette size={16} style={{ color: 'var(--accent)' }} />
+                    外观与系统托盘
+                  </h2>
+                  <Segmented<ThemePref>
+                    value={settings.theme}
+                    onChange={(theme) => void saveSettings({ theme })}
+                    options={[
+                      { value: 'system', label: '跟随系统' },
+                      { value: 'light', label: '浅色' },
+                      { value: 'dark', label: '深色' },
+                    ]}
+                  />
+                </div>
+
+                <div className="theme-swatch-grid">
+                  {ACCENT_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`swatch-card${settings.accent === t.id ? ' active' : ''}`}
+                      onClick={() => void saveSettings({ accent: t.id })}
+                    >
+                      <div
+                        className="swatch-bar"
+                        style={{
+                          background: `linear-gradient(90deg, ${t.swatch}, ${t.secondary})`,
+                        }}
+                      />
+                      <div style={{ fontWeight: 700, fontSize: 13 }}>{t.name}</div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="setting-toggle-row">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                    <span style={{ fontWeight: 600 }}>关闭窗口时最小化到系统托盘</span>
+                    <InfoTip text="点击关闭按钮仅隐藏窗口，软件在系统托盘持续运行并监听微信；可在托盘右键菜单随时彻底退出。" />
+                  </div>
+                  <Toggle
+                    checked={settings.minimizeToTray}
+                    onChange={(v) => void saveSettings({ minimizeToTray: v })}
+                    label="关闭窗口时最小化到系统托盘"
+                  />
+                </div>
+
+                <div className="form-actions end">
+                  <span className="settings-version">{appVersion ? `WeChatMate v${appVersion}` : 'WeChatMate'}</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={checkingUpdate}
+                    onClick={() => void handleCheckUpdates()}
+                  >
+                    <RefreshCw size={13} className={checkingUpdate ? 'spin' : ''} />
+                    {checkingUpdate ? '检查中...' : '检查更新'}
+                  </button>
+                  {isTauriRuntime() && (
+                    <button type="button" className="btn danger" onClick={() => void rpc('app.quit')}>
+                      <Power size={14} />
+                      彻底退出 WeChatMate
+                    </button>
+                  )}
+                </div>
+              </section>
+            </ScrollArea>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

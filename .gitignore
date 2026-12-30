@@ -1,0 +1,11 @@
+node_modules/
+dist/
+target/
+*.local
+.DS_Store
+data/
+*.log
+wechatmate-audit-*.md
+wechatmate-task-*.md
+*-raw.md
+src-tauri/gen/schemas/
