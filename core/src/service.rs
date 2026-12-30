@@ -541,7 +541,63 @@ impl Service {
             }
             let _ = inner.save_source_status(DEFAULT_WECHAT_SOURCE_ID, "wechat");
         }
+        // 在仍持有 _capture_guard 期间仅对微信数据源做非阻塞预拉取，避免与后台轮询竞态或阻塞返回
+        if res.coverage.is_ready() || res.captured > 0 {
+            self.prefetch_wechat_conversations_best_effort(wc, res.coverage.is_ready());
+        }
         Ok(res)
+    }
+
+    /// 微信密钥采集完成后的轻量预拉取：仅读取微信联系人/会话库、使用 `try_lock` 避免阻塞，
+    /// 不覆写非就绪态错误且失败不污染 `last_sync_error`。
+    #[cfg(feature = "source-wechat")]
+    fn prefetch_wechat_conversations_best_effort(
+        &self,
+        wc: &crate::sources::wechat::WeChatSource,
+        all_keys_ready: bool,
+    ) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let _poll_guard = match self.poll_lock.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        if self.is_shutting_down() {
+            return;
+        }
+        let Ok((meta, raw_convs)) = wc.list_conversations_only() else {
+            return;
+        };
+        let conversations: Vec<ConversationInfo> = raw_convs
+            .into_iter()
+            .map(|c| c.to_conversation_info())
+            .collect();
+        let count = conversations.len();
+        let now_ms = self.clock.now_ms();
+        let view = wc.inspect_key_status_light();
+        let mut inner = self.lock();
+        if inner
+            .store
+            .replace_conversations_for_source(wc.id(), &conversations)
+            .is_err()
+        {
+            return;
+        }
+        let st = inner.status_for(wc.id(), wc.platform());
+        st.configured = meta.configured;
+        st.dir = meta.dir;
+        st.version = meta.version;
+        st.uid = meta.uid;
+        st.conversation_count = count as i64;
+        st.last_sync_at = Some(now_ms);
+        if all_keys_ready || st.paused {
+            st.error = None;
+            st.last_sync_error = None;
+        }
+        self.enrich_wechat_status(st, &view);
+        let _ = inner.save_source_status(wc.id(), wc.platform());
     }
 
     /// 清空当前微信账号已保存的本地数据库密钥缓存。
@@ -1116,11 +1172,13 @@ impl Service {
         }
         if self.key_capture_active.load(Ordering::SeqCst) {
             if force {
-                return Err(CoreError::msg("正在采集微信密钥，请等待采集完成或取消后再同步"));
+                return Err(CoreError::msg(
+                    "正在采集微信密钥，请等待采集完成或取消后再同步",
+                ));
             }
             return Ok(false);
         }
-        let _poll_guard = match self.poll_lock.try_lock() {
+        let poll_guard = match self.poll_lock.try_lock() {
             Ok(g) => g,
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => {
@@ -1132,8 +1190,17 @@ impl Service {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
             }
         };
+        let (changed, _) = self.poll_source_locked(force, &poll_guard)?;
+        Ok(changed)
+    }
+
+    fn poll_source_locked(
+        &self,
+        force: bool,
+        _poll_guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> Result<(bool, bool)> {
         if self.is_shutting_down() {
-            return Ok(false);
+            return Ok((false, false));
         }
 
         let sources = self.hub.all();
@@ -1201,7 +1268,7 @@ impl Service {
                         any_changed |= changed;
                     }
                 }
-                return Ok(any_changed);
+                return Ok((any_changed, true));
             }
 
             let mut resumed = HashSet::new();
@@ -1219,7 +1286,7 @@ impl Service {
         };
 
         if sources.is_empty() {
-            return Ok(false);
+            return Ok((!resumed_sources.is_empty(), false));
         }
 
         let settings = {
@@ -1230,7 +1297,7 @@ impl Service {
         };
         let (model_settings, api_key) = self.snapshot_model_config_and_key()?;
 
-        let mut any_changed = false;
+        let mut any_changed = !resumed_sources.is_empty();
         let mut succeeded_count = 0usize;
         let mut first_err: Option<CoreError> = None;
 
@@ -1283,7 +1350,150 @@ impl Service {
                 return Err(err);
             }
         }
-        Ok(any_changed)
+        Ok((any_changed, false))
+    }
+
+    /// 仅拉取各启用数据源的会话目录（群聊与联系人），不读取聊天消息正文、不推进游标、不建任务、不解除暂停监听态。
+    /// 供未配置模型或未添加项目时手动「同步微信」与「会话关联」提前选群使用。
+    pub fn sync_conversations_only(&self) -> Result<usize> {
+        if self.is_shutting_down() {
+            return Ok(0);
+        }
+        if self.key_capture_active.load(Ordering::SeqCst) {
+            return Err(CoreError::msg(
+                "正在采集微信密钥，请等待采集完成或取消后再同步",
+            ));
+        }
+        let poll_guard = self
+            .poll_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.sync_conversations_only_locked(&poll_guard)
+    }
+
+    fn sync_conversations_only_locked(
+        &self,
+        _poll_guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> Result<usize> {
+        if self.is_shutting_down() {
+            return Ok(0);
+        }
+
+        let sources = self.hub.all();
+        if sources.is_empty() {
+            return Ok(0);
+        }
+        let settings = self.lock().store.get_settings()?;
+
+        let mut total = 0usize;
+        let mut succeeded_count = 0usize;
+        let mut first_err: Option<CoreError> = None;
+
+        for src in sources {
+            if self.is_shutting_down() {
+                break;
+            }
+            let explicitly_disabled = settings
+                .sources
+                .iter()
+                .find(|c| c.id == src.id())
+                .is_some_and(|c| !c.enabled);
+            if explicitly_disabled {
+                continue;
+            }
+            match src.list_conversations_only() {
+                Ok((meta, raw_convs)) => {
+                    let conversations: Vec<ConversationInfo> = raw_convs
+                        .into_iter()
+                        .map(|c| c.to_conversation_info())
+                        .collect();
+                    let count = conversations.len();
+                    let now_ms = self.clock.now_ms();
+                    #[cfg(feature = "source-wechat")]
+                    let wechat_key_view = self
+                        .default_wechat
+                        .as_ref()
+                        .filter(|wc| wc.id() == src.id())
+                        .map(|wc| wc.inspect_key_status_light());
+                    let mut inner = self.lock();
+                    inner
+                        .store
+                        .replace_conversations_for_source(src.id(), &conversations)?;
+                    let st = inner.status_for(src.id(), src.platform());
+                    st.configured = meta.configured;
+                    st.dir = meta.dir;
+                    st.version = meta.version;
+                    st.uid = meta.uid;
+                    st.conversation_count = count as i64;
+                    st.last_sync_at = Some(now_ms);
+                    st.last_sync_error = None;
+                    let can_clear_err = {
+                        #[cfg(feature = "source-wechat")]
+                        {
+                            st.paused
+                                || wechat_key_view
+                                    .as_ref()
+                                    .is_none_or(|v| v.coverage.is_ready())
+                        }
+                        #[cfg(not(feature = "source-wechat"))]
+                        {
+                            true
+                        }
+                    };
+                    if can_clear_err {
+                        st.error = None;
+                    }
+                    #[cfg(feature = "source-wechat")]
+                    if let Some(ref view) = wechat_key_view {
+                        self.enrich_wechat_status(st, view);
+                    }
+                    inner.save_source_status(src.id(), src.platform())?;
+                    total += count;
+                    succeeded_count += 1;
+                }
+                Err(err) => {
+                    let message = err.to_string();
+                    let mut inner = self.lock();
+                    let st = inner.status_for(src.id(), src.platform());
+                    st.last_sync_error = Some(message);
+                    let _ = inner.save_source_status(src.id(), src.platform());
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+
+        if succeeded_count == 0 {
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+        }
+        Ok(total)
+    }
+
+    /// 显式手动同步（单次 `poll_lock` 临界区内判定并分发）：
+    /// 若已就绪则执行全量只读轮询；若因未配项目或未配模型处于暂停态，则仅拉取会话目录供会话关联选群。
+    pub fn refresh_source_manual(&self) -> Result<SourceStatus> {
+        if self.is_shutting_down() {
+            return Ok(self.source_status());
+        }
+        if self.key_capture_active.load(Ordering::SeqCst) {
+            return Err(CoreError::msg(
+                "正在采集微信密钥，请等待采集完成或取消后再同步",
+            ));
+        }
+        {
+            let poll_guard = self
+                .poll_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (_, is_paused) = self.poll_source_locked(true, &poll_guard)?;
+            if is_paused {
+                self.sync_conversations_only_locked(&poll_guard)?;
+            }
+        }
+        Ok(self.source_status())
     }
 
     fn poll_single_source(

@@ -1,6 +1,6 @@
 import { ChevronDown, Copy, Minus, RefreshCw, Settings2, Square, X } from 'lucide-react';
 import { isTauriRuntime, rpc, type DesktopPlatform } from '../bridge';
-import { isLoopbackBaseUrl, presetById } from '../lib';
+import { isModelReady, presetById } from '../lib';
 import { useApp } from '../state';
 import { BrandLogo } from './BrandLogo';
 
@@ -10,12 +10,16 @@ interface TitleBarProps {
 }
 
 export function TitleBar({ platform, maximized }: TitleBarProps) {
+  const loaded = useApp((s) => s.loaded);
+  const loadError = useApp((s) => s.loadError);
   const source = useApp((s) => s.source);
   const model = useApp((s) => s.model);
+  const projects = useApp((s) => s.projects);
   const settings = useApp((s) => s.settings);
   const refreshing = useApp((s) => s.refreshingSource);
   const capturingKeys = useApp((s) => s.capturingKeys);
   const refreshSource = useApp((s) => s.refreshSource);
+  const setPage = useApp((s) => s.setPage);
   const openSettings = useApp((s) => s.openSettings);
   const toast = useApp((s) => s.toast);
 
@@ -24,8 +28,65 @@ export function TitleBar({ platform, maximized }: TitleBarProps) {
   const isMac = platform === 'darwin';
   const showBrand = !isMac;
   const showWinControls = inTauri && !isMac;
-  const requiresKey = model.requiresKey ?? !isLoopbackBaseUrl(model.baseUrl);
-  const engineReady = Boolean(model.baseUrl.trim() && model.model.trim()) && (!requiresKey || model.hasKey);
+  const engineReady = isModelReady(model);
+  const keyReady = source.keyState === 'ready';
+  const hasProjects = projects.length > 0;
+
+  const pillAction = !loaded
+    ? {
+        tone: 'warn' as const,
+        label: loadError ? '初始化失败' : '正在加载...',
+        title: loadError || '正在加载工作台状态',
+        onClick: () => openSettings('source'),
+      }
+    : !keyReady
+      ? {
+          tone: 'warn' as const,
+          label: '待配置：采集微信密钥',
+          title: '前往设置采集本机微信数据库密钥',
+          onClick: () => openSettings('source'),
+        }
+      : !hasProjects
+        ? {
+            tone: 'warn' as const,
+            label: '待配置：添加本地项目',
+            title: '前往项目资产库添加至少一个本地目录',
+            onClick: () => setPage('projects'),
+          }
+        : !engineReady
+          ? {
+              tone: 'warn' as const,
+              label: '待配置：配置 AI 模型',
+              title: '前往设置配置模型与 API Key',
+              onClick: () => openSettings('providers'),
+            }
+          : source.paused
+            ? {
+                tone: 'warn' as const,
+                label: '监听已暂停',
+                title: source.pauseReason || '监听已暂停',
+                onClick: () => openSettings('source'),
+              }
+            : source.ok
+              ? {
+                  tone: 'ok' as const,
+                  label: `微信只读监听中 · ${source.conversationCount} 会话`,
+                  title: '查看微信本地 SQLCipher 只读监听状态',
+                  onClick: () => openSettings('source'),
+                }
+              : source.error
+                ? {
+                    tone: 'warn' as const,
+                    label: '微信库未就绪',
+                    title: source.error,
+                    onClick: () => openSettings('source'),
+                  }
+                : {
+                    tone: 'accent' as const,
+                    label: '正在连接微信…',
+                    title: '正在完成首次微信本地只读同步',
+                    onClick: () => openSettings('source'),
+                  };
 
   const engineLabel = `${preset.name} · ${model.model || '未选择模型'}`;
   const engineTitle = `${preset.name} · ${model.model || '未选择模型'}${engineReady ? '' : ' · 未配置 API Key'} · 点击配置模型`;
@@ -67,20 +128,12 @@ export function TitleBar({ platform, maximized }: TitleBarProps) {
 
         <button
           type="button"
-          className={`live-pill ${source.paused ? 'warn' : source.ok ? 'ok' : 'warn'}`}
-          onClick={() => openSettings('source')}
-          title={source.paused ? source.pauseReason || '监听已暂停' : '查看微信本地 SQLCipher 只读监听状态'}
+          className={`live-pill ${pillAction.tone}`}
+          onClick={pillAction.onClick}
+          title={pillAction.title}
         >
           <span className="dot" />
-          <span>
-            {source.paused
-              ? '监听已暂停'
-              : source.ok
-                ? `微信只读监听中 · ${source.conversationCount} 会话`
-                : source.keyState && source.keyState !== 'ready'
-                  ? '微信密钥未就绪（点击采集）'
-                  : '微信库未就绪'}
-          </span>
+          <span>{pillAction.label}</span>
         </button>
       </div>
 
@@ -90,7 +143,9 @@ export function TitleBar({ platform, maximized }: TitleBarProps) {
           className="btn sm"
           disabled={refreshing || capturingKeys}
           onClick={() => void refreshSource()}
-          title={capturingKeys ? '正在采集微信密钥，采集完成后可同步' : '立即读取一次本地微信 SQLCipher 解密快照'}
+          title={
+            capturingKeys ? '正在采集微信密钥，采集完成后可同步' : '立即同步本地微信（未配置模型前也可先拉取会话列表）'
+          }
         >
           <RefreshCw size={13} className={refreshing ? 'spin' : ''} />
           {capturingKeys ? '采集中' : refreshing ? '同步中' : '同步微信'}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Link2, Pencil, Search, Trash2, User, Users, X } from 'lucide-react';
+import { ChevronDown, KeyRound, Link2, Pencil, RefreshCw, Search, Trash2, User, Users, X } from 'lucide-react';
 import { useApp } from '../state';
 import type { Binding, BindingKind, BindingSaveInput, ConversationInfo } from '../../shared/api';
 import { ConversationPickerModal, conversationOptionKey, conversationSource } from './ConversationPickerModal';
@@ -111,11 +111,19 @@ export function BindingsPage() {
   const bindings = useApp((s) => s.bindings);
   const projects = useApp((s) => s.projects);
   const conversations = useApp((s) => s.conversations);
+  const source = useApp((s) => s.source);
+  const refreshingSource = useApp((s) => s.refreshingSource);
+  const capturingKeys = useApp((s) => s.capturingKeys);
+  const refreshSource = useApp((s) => s.refreshSource);
+  const openSettings = useApp((s) => s.openSettings);
   const saveBinding = useApp((s) => s.saveBinding);
   const saveBindingsBatch = useApp((s) => s.saveBindingsBatch);
   const deleteBinding = useApp((s) => s.deleteBinding);
   const toggleBinding = useApp((s) => s.toggleBinding);
   const toast = useApp((s) => s.toast);
+
+  const canPullConversations = source.keyState === 'ready';
+  const syncBusy = refreshingSource || capturingKeys;
 
   // 独立会话选择弹窗状态
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -130,6 +138,14 @@ export function BindingsPage() {
   const [busyBindingIds, setBusyBindingIds] = useState<Set<string>>(() => new Set());
   const confirmingDeleteRef = useRef<Set<string>>(new Set());
   const modalSessionRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 「手动填写会话 ID」仅在找不到会话或手动兜底时展开
   const [showManual, setShowManual] = useState(false);
@@ -185,10 +201,30 @@ export function BindingsPage() {
     setModalOpen(true);
   };
 
-  const openNewWithPicker = (defaultKind: BindingKind) => {
+  const openNewWithPicker = async (defaultKind: BindingKind) => {
     if (conversations.length === 0) {
-      openManualForm(defaultKind);
-      return;
+      if (!canPullConversations) {
+        if (bindings.length === 0) {
+          toast('请先采集微信密钥，再拉取会话列表', 'info');
+          openSettings('source');
+        } else {
+          toast('尚未采集微信密钥，已切换为手动填写会话 ID', 'info');
+          openManualForm(defaultKind);
+        }
+        return;
+      }
+      const session = modalSessionRef.current;
+      const status = await refreshSource({ silent: true });
+      if (status === 'busy' || !mountedRef.current || session !== modalSessionRef.current) return;
+      if (status === 'error') {
+        openManualForm(defaultKind);
+        return;
+      }
+      if (useApp.getState().conversations.length === 0) {
+        toast('未读取到微信会话，可手动填写会话 ID', 'info');
+        openManualForm(defaultKind);
+        return;
+      }
     }
     setPickerMode('new');
     setPickerKind(defaultKind);
@@ -651,11 +687,21 @@ export function BindingsPage() {
           <div className="page-header">
             <h1 className="page-title">会话关联</h1>
             <div className="binding-header-actions">
-              <button type="button" className="btn primary" onClick={() => openNewWithPicker('group')}>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={syncBusy}
+                onClick={() => void openNewWithPicker('group')}
+              >
                 <Users size={14} />
                 新增群聊关联
               </button>
-              <button type="button" className="btn" onClick={() => openNewWithPicker('direct')}>
+              <button
+                type="button"
+                className="btn"
+                disabled={syncBusy}
+                onClick={() => void openNewWithPicker('direct')}
+              >
                 <User size={14} />
                 新增单聊关联
               </button>
@@ -667,16 +713,47 @@ export function BindingsPage() {
               <div className="empty-state">
                 <Link2 size={32} />
                 <h3>尚未配置会话关联</h3>
-                <div className="binding-header-actions">
-                  <button type="button" className="btn primary" onClick={() => openNewWithPicker('group')}>
-                    <Users size={14} />
-                    新增群聊关联
-                  </button>
-                  <button type="button" className="btn" onClick={() => openNewWithPicker('direct')}>
-                    <User size={14} />
-                    新增单聊关联
-                  </button>
-                </div>
+                {conversations.length === 0 ? (
+                  <>
+                    <div className="binding-header-actions">
+                      {canPullConversations ? (
+                        <button
+                          type="button"
+                          className="btn primary"
+                          disabled={syncBusy}
+                          onClick={() => void refreshSource()}
+                        >
+                          <RefreshCw size={14} className={refreshingSource ? 'spin' : ''} />
+                          {refreshingSource ? '同步中...' : '同步微信会话列表'}
+                        </button>
+                      ) : (
+                        <button type="button" className="btn primary" onClick={() => openSettings('source')}>
+                          <KeyRound size={14} />
+                          采集微信密钥
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={syncBusy}
+                      onClick={() => openManualForm('group')}
+                    >
+                      或手动填写会话 ID
+                    </button>
+                  </>
+                ) : (
+                  <div className="binding-header-actions">
+                    <button type="button" className="btn primary" onClick={() => void openNewWithPicker('group')}>
+                      <Users size={14} />
+                      新增群聊关联
+                    </button>
+                    <button type="button" className="btn" onClick={() => void openNewWithPicker('direct')}>
+                      <User size={14} />
+                      新增单聊关联
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ) : (

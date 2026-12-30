@@ -24,7 +24,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     chat::{
-        ChatSource, DEFAULT_WECHAT_SOURCE_ID, SourceCaps, SourceMeta, SourceSession,
+        ChatConversation, ChatSource, DEFAULT_WECHAT_SOURCE_ID, SourceCaps, SourceMeta,
+        SourceSession,
     },
     error::{CoreError, Result},
     secrets::SecretVault,
@@ -390,6 +391,39 @@ impl ChatSource for WeChatSource {
 
     fn open_for_audit(&self) -> Result<Box<dyn SourceSession + '_>> {
         self.open_in_dir(&self.snapshots_dir.join("audit"))
+    }
+
+    fn list_conversations_only(&self) -> Result<(SourceMeta, Vec<ChatConversation>)> {
+        let account = self.resolve_account()?;
+        let dbs = scan_chat_databases(&account)?;
+        let key_map = self.keystore.load(&account.wxid)?;
+        for needed in ["contact/contact.db", "session/session.db"] {
+            if let Some(db) = dbs.iter().find(|d| d.rel_path == needed) {
+                let readable = self
+                    .keystore
+                    .inspect_db_status(db, &key_map)?
+                    .is_readable();
+                if !readable {
+                    return Err(CoreError::msg(
+                        "微信数据库密钥尚未就绪，请先前往「设置 → 微信数据源」点击「采集微信密钥」",
+                    ));
+                }
+            }
+        }
+        let conversations = WeChatSession::list_conversations_only(
+            &self.id,
+            &account,
+            &dbs,
+            &key_map,
+            &self.snapshots_dir,
+        )?;
+        let meta = SourceMeta {
+            configured: true,
+            dir: Some(account.account_dir.to_string_lossy().to_string()),
+            version: Some("4.x".to_string()),
+            uid: Some(account.wxid),
+        };
+        Ok((meta, conversations))
     }
 
     fn allowed_image_roots(&self) -> Vec<PathBuf> {

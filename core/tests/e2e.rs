@@ -1086,3 +1086,72 @@ fn wechat_regressions_empty_shard_im_chatroom_non_revoke_10002_multishard_and_de
         "切换微信账号/目录后必须清理旧账号游标，防止新账号漏拉近期消息"
     );
 }
+
+#[test]
+fn manual_refresh_syncs_conversations_without_model_or_projects_and_stays_paused() {
+    let root = tempfile::tempdir().unwrap();
+    let account_dir = create_wechat_account(root.path(), false);
+    let data_dir = root.path().join("app-data");
+
+    let service = Service::new(&data_dir, "test").unwrap();
+    service
+        .save_settings(Settings {
+            wechat_dir: account_dir.to_string_lossy().to_string(),
+            wxid: MY_WXID.to_string(),
+            ..Settings::default()
+        })
+        .unwrap();
+
+    // 1) 未配项目、未配模型且未采集密钥时：手动同步应明确提示先采集密钥
+    let err = service.refresh_source_manual().unwrap_err().to_string();
+    assert!(
+        err.contains("采集微信密钥"),
+        "缺密钥时手动同步应明确提示采集密钥，实际：{err}"
+    );
+
+    // 2) 仅写入 contact.db + session.db 密钥（不给 message_0.db 密钥），验证只解密联系人/会话库即可拉出会话列表
+    let vault = Arc::new(SecretVault::new(&data_dir).unwrap());
+    let ks = WeChatKeyStore::new(vault);
+    let acc = resolve_account(&account_dir.to_string_lossy(), MY_WXID).unwrap();
+    for db in scan_chat_databases(&acc).unwrap() {
+        if db.rel_path == "contact/contact.db" {
+            assert!(ks.merge_verified_key(&acc.wxid, &db, &CONTACT_KEY, KeyMode::Raw).unwrap());
+        } else if db.rel_path == "session/session.db" {
+            assert!(ks.merge_verified_key(&acc.wxid, &db, &SESSION_KEY, KeyMode::Raw).unwrap());
+        }
+    }
+
+    let st = service.refresh_source_manual().unwrap();
+    assert!(st.paused, "未配项目/模型时手动拉取会话目录后仍应保持暂停监听态");
+    assert!(st.conversation_count > 0, "应同步出微信会话目录");
+
+    let boot = service.bootstrap().unwrap();
+    assert!(boot.source.paused);
+    assert!(!boot.conversations.is_empty(), "bootstrap 应包含刚同步的会话列表");
+    assert!(boot.todos.is_empty(), "暂停监听态不得读取消息或创建待办");
+    assert!(boot.cursor_ms.is_none(), "暂停监听态不得推进消息游标");
+
+    // 3) 补齐全部密钥、项目与模型，将游标推进到最新（模拟 0 新消息）-> 从暂停恢复时 poll_source 应返回 Ok(true)
+    seed_wechat_keys(&data_dir, &account_dir);
+    let repo_dir = root.path().join("repo-wx-auto");
+    fs::create_dir_all(&repo_dir).unwrap();
+    service
+        .save_project(ProjectInput {
+            id: None,
+            name: "微信自动恢复项目".into(),
+            aliases: vec![],
+            path: repo_dir.to_string_lossy().to_string(),
+            notes: String::new(),
+        })
+        .unwrap();
+    let mock_url = start_mock_llm_server();
+    configure_mock_model(&service, &mock_url);
+    let _ = service.reset_cursor().unwrap();
+    assert!(
+        service.poll_source(false).unwrap(),
+        "从暂停态恢复监听即使无新消息也应返回 Ok(true) 以推送前端刷新状态"
+    );
+    let resumed_st = service.source_status();
+    assert!(!resumed_st.paused);
+    assert!(resumed_st.ok);
+}

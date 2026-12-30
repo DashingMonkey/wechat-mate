@@ -1235,7 +1235,192 @@ struct ParsedRow {
     deferred_img_body: Option<String>,
 }
 
+fn filter_visible_conversations(
+    account_wxid: &str,
+    conversations: &[ChatConversation],
+) -> Vec<ChatConversation> {
+    conversations
+        .iter()
+        .filter(|c| {
+            if c.kind == ConvKind::Group {
+                return true;
+            }
+            if c.is_bot {
+                return false;
+            }
+            !is_self_wxid(account_wxid, &c.peer_id)
+        })
+        .cloned()
+        .collect()
+}
+
+fn load_contacts_and_conversations(
+    source_id: &str,
+    dbs: &[WeChatDb],
+    key_map: &AccountKeyMap,
+    snap_dir: &Path,
+) -> Result<(
+    ContactBook,
+    Vec<ChatConversation>,
+    HashMap<String, ChatConversation>,
+)> {
+    let find_db = |rel: &str| dbs.iter().find(|d| d.rel_path == rel);
+
+    let contact_db_meta = find_db("contact/contact.db")
+        .ok_or_else(|| CoreError::msg("微信账号目录缺少 contact/contact.db"))?;
+    let contact_snap = snap_dir.join("contact.db");
+    decrypt_single_db_to_file(
+        contact_db_meta,
+        key_map.keys.get("contact/contact.db"),
+        &contact_snap,
+    )?;
+    let contact_conn = open_readonly_sqlite(&contact_snap)?;
+
+    let session_conn = if let Some(sess_meta) = find_db("session/session.db") {
+        let sess_snap = snap_dir.join("session.db");
+        decrypt_single_db_to_file(
+            sess_meta,
+            key_map.keys.get("session/session.db"),
+            &sess_snap,
+        )?;
+        Some(open_readonly_sqlite(&sess_snap)?)
+    } else {
+        None
+    };
+
+    let contacts = ContactBook::load(&contact_conn, session_conn.as_ref())?;
+    drop(contact_conn);
+
+    // 加载会话列表
+    let mut conversations = Vec::new();
+    let mut conv_by_id = HashMap::new();
+    if let Some(ref sess_conn) = session_conn {
+        if has_table(sess_conn, "SessionTable") {
+            let (title_col, join_clause) = if has_table(sess_conn, "SessionNoContactInfoTable") {
+                (
+                    "t.session_title",
+                    "LEFT JOIN SessionNoContactInfoTable t ON t.username = s.username",
+                )
+            } else {
+                ("NULL", "")
+            };
+            let sql = format!(
+                "SELECT s.username, {title_col}, coalesce(s.last_timestamp, 0), coalesce(s.sort_timestamp, 0) \
+                 FROM SessionTable s {join_clause} \
+                 WHERE s.username IS NOT NULL AND s.username != '' \
+                 ORDER BY coalesce(s.sort_timestamp, 0) DESC, coalesce(s.last_timestamp, 0) DESC"
+            );
+            if let Ok(mut stmt) = sess_conn.prepare(&sql) {
+                if let Ok(mut rows) = stmt.query([]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        let Ok(username) = row.get::<_, String>(0) else {
+                            continue;
+                        };
+                        if username.is_empty() || conv_by_id.contains_key(&username) {
+                            continue;
+                        }
+                        let sess_title = row
+                            .get::<_, Option<String>>(1)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        let last_ts = row.get::<_, i64>(2).unwrap_or(0);
+                        let sort_ts = row.get::<_, i64>(3).unwrap_or(0);
+                        let last_active = to_ms(last_ts.max(sort_ts));
+
+                        let contact = contacts.contacts.get(&username);
+                        let is_group = is_chatroom(&username);
+                        let is_bot = !is_group
+                            && (is_bot_or_system_username(&username)
+                                || contact.is_some_and(|c| c.is_bot));
+                        let title = contact
+                            .map(|c| c.display_name.as_str())
+                            .filter(|n| !n.is_empty() && *n != username)
+                            .or_else(|| {
+                                let t = sess_title.trim();
+                                (!t.is_empty()).then_some(t)
+                            })
+                            .unwrap_or(&username)
+                            .to_string();
+                        let member_count = if is_group {
+                            contact.map(|c| c.member_count).unwrap_or(0)
+                        } else {
+                            2
+                        };
+                        let nick_name = if is_group {
+                            String::new()
+                        } else {
+                            contact
+                                .map(|c| c.nick_name.trim())
+                                .filter(|n| !n.is_empty() && *n != title)
+                                .unwrap_or("")
+                                .to_string()
+                        };
+                        let conv = ChatConversation {
+                            source: source_id.to_string(),
+                            conv_id: username.clone(),
+                            kind: if is_group {
+                                ConvKind::Group
+                            } else {
+                                ConvKind::Direct
+                            },
+                            title,
+                            nick_name,
+                            peer_id: if is_group {
+                                String::new()
+                            } else {
+                                username.clone()
+                            },
+                            member_count,
+                            last_active,
+                            is_bot,
+                        };
+                        conv_by_id.insert(username, conv.clone());
+                        conversations.push(conv);
+                    }
+                }
+            }
+        }
+    }
+    drop(session_conn);
+
+    Ok((contacts, conversations, conv_by_id))
+}
+
 impl WeChatSession {
+    /// 仅解密 `contact.db` 与 `session.db` 读取会话目录，不触碰任何消息分片，读完即销毁临时目录。
+    pub fn list_conversations_only(
+        source_id: &str,
+        account: &WeChatAccount,
+        dbs: &[WeChatDb],
+        key_map: &AccountKeyMap,
+        snapshots_dir: &Path,
+    ) -> Result<Vec<ChatConversation>> {
+        fs::create_dir_all(snapshots_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(snapshots_dir, fs::Permissions::from_mode(0o700));
+        }
+
+        let nonce = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let snap_dir =
+            snapshots_dir.join(format!("wechat_conv_{}_{}", crate::model::now_ms(), nonce));
+        fs::create_dir_all(&snap_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&snap_dir, fs::Permissions::from_mode(0o700));
+        }
+        let _guard = SnapshotDirGuard {
+            dir: snap_dir.clone(),
+        };
+
+        let (_, conversations, _) =
+            load_contacts_and_conversations(source_id, dbs, key_map, &snap_dir)?;
+        Ok(filter_visible_conversations(&account.wxid, &conversations))
+    }
+
     pub fn open(
         source_id: String,
         account: WeChatAccount,
@@ -1265,125 +1450,8 @@ impl WeChatSession {
         };
 
         let find_db = |rel: &str| dbs.iter().find(|d| d.rel_path == rel);
-
-        let contact_db_meta = find_db("contact/contact.db")
-            .ok_or_else(|| CoreError::msg("微信账号目录缺少 contact/contact.db"))?;
-        let contact_snap = snap_dir.join("contact.db");
-        decrypt_single_db_to_file(
-            contact_db_meta,
-            key_map.keys.get("contact/contact.db"),
-            &contact_snap,
-        )?;
-        let contact_conn = open_readonly_sqlite(&contact_snap)?;
-
-        let session_conn = if let Some(sess_meta) = find_db("session/session.db") {
-            let sess_snap = snap_dir.join("session.db");
-            decrypt_single_db_to_file(
-                sess_meta,
-                key_map.keys.get("session/session.db"),
-                &sess_snap,
-            )?;
-            Some(open_readonly_sqlite(&sess_snap)?)
-        } else {
-            None
-        };
-
-        let contacts = ContactBook::load(&contact_conn, session_conn.as_ref())?;
-        drop(contact_conn);
-
-        // 加载会话列表
-        let mut conversations = Vec::new();
-        let mut conv_by_id = HashMap::new();
-        if let Some(ref sess_conn) = session_conn {
-            if has_table(sess_conn, "SessionTable") {
-                let (title_col, join_clause) = if has_table(sess_conn, "SessionNoContactInfoTable")
-                {
-                    (
-                        "t.session_title",
-                        "LEFT JOIN SessionNoContactInfoTable t ON t.username = s.username",
-                    )
-                } else {
-                    ("NULL", "")
-                };
-                let sql = format!(
-                    "SELECT s.username, {title_col}, coalesce(s.last_timestamp, 0), coalesce(s.sort_timestamp, 0) \
-                     FROM SessionTable s {join_clause} \
-                     WHERE s.username IS NOT NULL AND s.username != '' \
-                     ORDER BY coalesce(s.sort_timestamp, 0) DESC, coalesce(s.last_timestamp, 0) DESC"
-                );
-                if let Ok(mut stmt) = sess_conn.prepare(&sql) {
-                    if let Ok(mut rows) = stmt.query([]) {
-                        while let Ok(Some(row)) = rows.next() {
-                            let Ok(username) = row.get::<_, String>(0) else {
-                                continue;
-                            };
-                            if username.is_empty() || conv_by_id.contains_key(&username) {
-                                continue;
-                            }
-                            let sess_title = row
-                                .get::<_, Option<String>>(1)
-                                .ok()
-                                .flatten()
-                                .unwrap_or_default();
-                            let last_ts = row.get::<_, i64>(2).unwrap_or(0);
-                            let sort_ts = row.get::<_, i64>(3).unwrap_or(0);
-                            let last_active = to_ms(last_ts.max(sort_ts));
-
-                            let contact = contacts.contacts.get(&username);
-                            let is_group = is_chatroom(&username);
-                            let is_bot = !is_group
-                                && (is_bot_or_system_username(&username)
-                                    || contact.is_some_and(|c| c.is_bot));
-                            let title = contact
-                                .map(|c| c.display_name.as_str())
-                                .filter(|n| !n.is_empty() && *n != username)
-                                .or_else(|| {
-                                    let t = sess_title.trim();
-                                    (!t.is_empty()).then_some(t)
-                                })
-                                .unwrap_or(&username)
-                                .to_string();
-                            let member_count = if is_group {
-                                contact.map(|c| c.member_count).unwrap_or(0)
-                            } else {
-                                2
-                            };
-                            let nick_name = if is_group {
-                                String::new()
-                            } else {
-                                contact
-                                    .map(|c| c.nick_name.trim())
-                                    .filter(|n| !n.is_empty() && *n != title)
-                                    .unwrap_or("")
-                                    .to_string()
-                            };
-                            let conv = ChatConversation {
-                                source: source_id.clone(),
-                                conv_id: username.clone(),
-                                kind: if is_group {
-                                    ConvKind::Group
-                                } else {
-                                    ConvKind::Direct
-                                },
-                                title,
-                                nick_name,
-                                peer_id: if is_group {
-                                    String::new()
-                                } else {
-                                    username.clone()
-                                },
-                                member_count,
-                                last_active,
-                                is_bot,
-                            };
-                            conv_by_id.insert(username, conv.clone());
-                            conversations.push(conv);
-                        }
-                    }
-                }
-            }
-        }
-        drop(session_conn);
+        let (contacts, conversations, conv_by_id) =
+            load_contacts_and_conversations(&source_id, dbs, key_map, &snap_dir)?;
 
         // 仅构建分片元数据，按需流式解密打开（避免每 5 秒轮询全量解密历史归档分片）
         let mut msg_dbs: Vec<&WeChatDb> = dbs
@@ -2043,20 +2111,10 @@ impl SourceSession for WeChatSession {
     }
 
     fn conversations(&self) -> Result<Vec<ChatConversation>> {
-        Ok(self
-            .conversations
-            .iter()
-            .filter(|c| {
-                if c.kind == ConvKind::Group {
-                    return true;
-                }
-                if c.is_bot {
-                    return false;
-                }
-                !is_self_wxid(&self.account.wxid, &c.peer_id)
-            })
-            .cloned()
-            .collect())
+        Ok(filter_visible_conversations(
+            &self.account.wxid,
+            &self.conversations,
+        ))
     }
 
     fn conversation(&self, conv_id: &str) -> Result<Option<ChatConversation>> {
