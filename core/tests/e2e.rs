@@ -542,6 +542,7 @@ fn service_ingests_wechat_projects_bindings_and_runs_detection() {
             target_id: GROUP_CID.into(),
             target_name: "电商中台研发群".into(),
             project_ids: vec![shop.id.clone()],
+            trigger_mode: None,
             hint: "本群看 release/1.2 分支".into(),
             enabled: true,
         })
@@ -554,6 +555,7 @@ fn service_ingests_wechat_projects_bindings_and_runs_detection() {
             target_id: PEER_WXID.into(),
             target_name: "张三（后端）".into(),
             project_ids: vec![rec.id.clone(), shop.id.clone()],
+            trigger_mode: None,
             hint: String::new(),
             enabled: true,
         })

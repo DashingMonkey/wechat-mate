@@ -240,6 +240,39 @@ fn pick_binding<'a>(
         .max_by_key(|b| b.updated_at)
 }
 
+pub fn find_group_binding<'a>(
+    bindings: &'a [Binding],
+    source: &str,
+    conv_id: &str,
+) -> Option<&'a Binding> {
+    pick_binding(bindings, source, "group", |b| b.target_id == conv_id)
+}
+
+pub fn find_direct_binding<'a>(
+    bindings: &'a [Binding],
+    source: &str,
+    conv_id: &str,
+    sender_id: &str,
+    peer_id: &str,
+) -> Option<&'a Binding> {
+    pick_binding(bindings, source, "direct", |b| {
+        (!conv_id.is_empty() && b.target_id == conv_id)
+            || (!sender_id.is_empty() && b.target_id == sender_id)
+            || (!peer_id.is_empty() && b.target_id == peer_id)
+    })
+}
+
+pub fn find_direct_binding_by_sender<'a>(
+    bindings: &'a [Binding],
+    source: &str,
+    sender_id: &str,
+) -> Option<&'a Binding> {
+    if sender_id.is_empty() {
+        return None;
+    }
+    pick_binding(bindings, source, "direct", |b| b.target_id == sender_id)
+}
+
 pub fn resolve_bound_projects(
     binding: Option<&Binding>,
     projects: &[Project],
@@ -397,7 +430,7 @@ pub fn match_incoming(
     conv: &ChatConversation,
     bindings: &[Binding],
     projects: &[Project],
-    _fallback_all_projects: bool,
+    auto_recognize_unbound: bool,
     active_task_in_conv: Option<&Todo>,
 ) -> Option<IncomingCandidate> {
     if msg.is_mine || msg.is_system || msg.sender_is_bot {
@@ -410,20 +443,32 @@ pub fn match_incoming(
     let sender = msg.sender_id.as_str();
     match conv.kind {
         ConvKind::Group => {
-            let followup_allowed = active_task_in_conv
-                .map(|t| is_relevant_group_followup(msg, t, projects))
-                .unwrap_or(false);
-            if !msg.mentions.me && !followup_allowed {
+            let group_binding = find_group_binding(bindings, &conv.source, &conv.conv_id);
+            if !auto_recognize_unbound && group_binding.is_none() {
                 return None;
             }
-            let group_binding = pick_binding(bindings, &conv.source, "group", |b| {
-                b.target_id == conv.conv_id
-            });
+            let group_all_mode = group_binding.is_some_and(|b| b.trigger_mode == "all");
+            let trigger = if msg.mentions.me {
+                "mention"
+            } else if group_all_mode {
+                // 全消息群聊默认跳过明确 @其他同事 且未 @我 的消息，避免同事间分工串台
+                if msg.mentions.others {
+                    return None;
+                }
+                "group_all"
+            } else {
+                let followup_allowed = active_task_in_conv
+                    .map(|t| is_relevant_group_followup(msg, t, projects))
+                    .unwrap_or(false);
+                if !followup_allowed {
+                    return None;
+                }
+                "followup"
+            };
             let (mut bound_projects, mut hint) = resolve_bound_projects(group_binding, projects);
             // 群绑定不存在、或已启用但未关联任何现存项目时，允许回退到发起人的直聊绑定
             if bound_projects.is_empty() {
-                let direct_binding =
-                    pick_binding(bindings, &conv.source, "direct", |b| b.target_id == sender);
+                let direct_binding = find_direct_binding_by_sender(bindings, &conv.source, sender);
                 let (direct_projects, direct_hint) =
                     resolve_bound_projects(direct_binding, projects);
                 if !direct_projects.is_empty() {
@@ -443,22 +488,18 @@ pub fn match_incoming(
                 return None;
             }
             Some(IncomingCandidate {
-                trigger: if msg.mentions.me {
-                    "mention".into()
-                } else {
-                    "followup".into()
-                },
+                trigger: trigger.into(),
                 bound_projects,
                 hint,
             })
         }
         ConvKind::Direct => {
             let other = conv.peer_id.as_str();
-            let binding = pick_binding(bindings, &conv.source, "direct", |b| {
-                b.target_id == conv.conv_id
-                    || b.target_id == sender
-                    || (!other.is_empty() && b.target_id == other)
-            });
+            let binding =
+                find_direct_binding(bindings, &conv.source, &conv.conv_id, sender, other);
+            if !auto_recognize_unbound && binding.is_none() {
+                return None;
+            }
             let (bound_projects, hint) = resolve_bound_projects(binding, projects);
             if binding.is_none()
                 && bound_projects.is_empty()
@@ -1622,5 +1663,169 @@ mod tests {
         assert!(!needs_recent_context_heuristic(
             "订单服务 POST /api/orders/export 在导出 2026-04 月账单时报 NullPointerException，麻烦帮忙核查字段映射"
         ));
+    }
+
+    #[test]
+    fn group_trigger_mode_all_and_whitelist_policy() {
+        let proj = Project {
+            id: "p1".into(),
+            name: "OMS".into(),
+            aliases: vec![],
+            path: "/tmp/oms".into(),
+            notes: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let group_all_binding = Binding {
+            id: "b_all".into(),
+            source: "wechat".into(),
+            kind: "group".into(),
+            target_id: "vip@chatroom".into(),
+            target_name: "华东客户反馈群".into(),
+            project_ids: vec![proj.id.clone()],
+            auto_project_ids: vec![],
+            trigger_mode: "all".into(),
+            hint: "VIP群".into(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let zero_proj_group = Binding {
+            id: "b_zero".into(),
+            source: "wechat".into(),
+            kind: "group".into(),
+            target_id: "general@chatroom".into(),
+            target_name: "综合沟通群".into(),
+            project_ids: vec![],
+            auto_project_ids: vec![],
+            trigger_mode: "mention".into(),
+            hint: String::new(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let direct_binding = Binding {
+            id: "b_dir".into(),
+            source: "wechat".into(),
+            kind: "direct".into(),
+            target_id: "u_boss".into(),
+            target_name: "张总".into(),
+            project_ids: vec![],
+            auto_project_ids: vec![],
+            trigger_mode: "mention".into(),
+            hint: String::new(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let disabled_all_group = Binding {
+            id: "b_off".into(),
+            source: "wechat".into(),
+            kind: "group".into(),
+            target_id: "off@chatroom".into(),
+            target_name: "停用全消息群".into(),
+            project_ids: vec![proj.id.clone()],
+            auto_project_ids: vec![],
+            trigger_mode: "all".into(),
+            hint: String::new(),
+            enabled: false,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let bindings = vec![
+            group_all_binding,
+            zero_proj_group,
+            direct_binding,
+            disabled_all_group,
+        ];
+        let projects = vec![proj];
+        let mk_conv = |id: &str, kind: ConvKind| ChatConversation {
+            source: "wechat".into(),
+            conv_id: id.into(),
+            kind,
+            title: id.into(),
+            nick_name: String::new(),
+            peer_id: if kind == ConvKind::Direct {
+                id.into()
+            } else {
+                String::new()
+            },
+            member_count: 10,
+            last_active: 100_000,
+            is_bot: false,
+        };
+
+        // 1) 全消息群：不 @我 也能触发 group_all
+        let vip_conv = mk_conv("vip@chatroom", ConvKind::Group);
+        let plain = sample_msg("u_cust", "下单接口一直报 500 帮看下", false, 100_000);
+        let cand = match_incoming(&plain, &vip_conv, &bindings, &projects, false, None).unwrap();
+        assert_eq!(cand.trigger, "group_all");
+        assert_eq!(cand.bound_projects.len(), 1);
+
+        // 2) 全消息群：显式 @我 时 trigger 为 mention
+        let mut at_me = sample_msg("u_cust", "@我 下单报 500", false, 100_000);
+        at_me.mentions.me = true;
+        let cand_me = match_incoming(&at_me, &vip_conv, &bindings, &projects, false, None).unwrap();
+        assert_eq!(cand_me.trigger, "mention");
+
+        // 3) 全消息群：明确 @其他同事 且未 @我 → 跳过防串台
+        let mut at_other = sample_msg("u_colleague", "@小王 看下部署没", false, 100_000);
+        at_other.mentions.others = true;
+        assert!(match_incoming(&at_other, &vip_conv, &bindings, &projects, true, None).is_none());
+
+        // 4) 已停用的全消息群：不触发全消息
+        let off_conv = mk_conv("off@chatroom", ConvKind::Group);
+        assert!(match_incoming(&plain, &off_conv, &bindings, &projects, true, None).is_none());
+
+        // 5) 白名单模式（auto_recognize_unbound = false）：未配置群（即使 @我 且发送人在单聊白名单里）必须跳过
+        let unlisted_group = mk_conv("unlisted@chatroom", ConvKind::Group);
+        let mut boss_at_me = sample_msg("u_boss", "@我 顺便看下这个", false, 100_000);
+        boss_at_me.mentions.me = true;
+        assert!(
+            match_incoming(&boss_at_me, &unlisted_group, &bindings, &projects, false, None)
+                .is_none(),
+            "白名单模式下未关联群聊不得因发送人有单聊绑定而越权放行"
+        );
+        // 开启未关联自动识别后正常放行
+        assert!(
+            match_incoming(&boss_at_me, &unlisted_group, &bindings, &projects, true, None)
+                .is_some()
+        );
+
+        // 6) 白名单模式：未配置单聊跳过；已启用的 0 项目群聊/单聊正常放行
+        let unlisted_dir = mk_conv("u_stranger", ConvKind::Direct);
+        let dir_msg = sample_msg("u_stranger", "帮忙查下日志", false, 100_000);
+        assert!(match_incoming(&dir_msg, &unlisted_dir, &bindings, &projects, false, None).is_none());
+
+        let zero_group_conv = mk_conv("general@chatroom", ConvKind::Group);
+        let cand_zero_g =
+            match_incoming(&at_me, &zero_group_conv, &bindings, &projects, false, None).unwrap();
+        assert_eq!(cand_zero_g.trigger, "mention");
+        assert!(cand_zero_g.bound_projects.is_empty());
+
+        let boss_dir = mk_conv("u_boss", ConvKind::Direct);
+        let boss_msg = sample_msg("u_boss", "明天评审材料帮我看下", false, 100_000);
+        let cand_boss =
+            match_incoming(&boss_msg, &boss_dir, &bindings, &projects, false, None).unwrap();
+        assert_eq!(cand_boss.trigger, "direct");
+        assert!(cand_boss.bound_projects.is_empty());
+
+        // 7) 异常空 target_id 的绑定绝不可误匹配任意单聊或群内发送人
+        let empty_target = Binding {
+            id: "b_corrupt".into(),
+            source: "wechat".into(),
+            kind: "direct".into(),
+            target_id: String::new(),
+            target_name: "损坏记录".into(),
+            project_ids: vec![],
+            auto_project_ids: vec![],
+            trigger_mode: "mention".into(),
+            hint: String::new(),
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(find_direct_binding(&[empty_target.clone()], "wechat", "", "u_any", "").is_none());
+        assert!(find_direct_binding_by_sender(&[empty_target], "wechat", "u_any").is_none());
     }
 }

@@ -35,6 +35,7 @@ const state: Bootstrap = {
     wechatDir: '/Users/dev/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid_me_1a2b',
     wxid: 'wxid_me',
     pollIntervalSecs: 5,
+    autoRecognizeUnbound: true,
     fallbackAllProjects: true,
     autoMergeFollowups: true,
     filterChitchat: true,
@@ -79,6 +80,7 @@ const state: Bootstrap = {
       targetName: '华东实施交付支持群',
       projectIds: ['proj_oms', 'proj_wms'],
       autoProjectIds: [],
+      triggerMode: 'all',
       hint: '优先排查 release/2.8 分支，涉及大客户华东仓配置',
       enabled: true,
       createdAt: now - 86_400_000 * 2,
@@ -92,6 +94,7 @@ const state: Bootstrap = {
       targetName: '周明（数据开发）',
       projectIds: ['proj_bi', 'proj_oms'],
       autoProjectIds: [],
+      triggerMode: 'mention',
       hint: '常用对账报表与订单明细 SQL 口径',
       enabled: true,
       createdAt: now - 86_400_000,
@@ -672,6 +675,14 @@ export async function mockRpc<T>(method: RpcMethod, params: unknown = {}): Promi
     case 'binding.save': {
       const input = p as unknown as BindingSaveInput;
       const ts = Date.now();
+      const normTrigger = (kind: Binding['kind'], next?: Binding['triggerMode'], fallback?: Binding['triggerMode']) =>
+        kind === 'group'
+          ? next === 'all'
+            ? 'all'
+            : next === 'mention'
+              ? 'mention'
+              : (fallback ?? 'mention')
+          : 'mention';
       if (input.id) {
         const idx = state.bindings.findIndex((x) => x.id === input.id);
         if (idx >= 0) {
@@ -693,6 +704,7 @@ export async function mockRpc<T>(method: RpcMethod, params: unknown = {}): Promi
             ...input,
             id: input.id,
             source: nextSource,
+            triggerMode: normTrigger(input.kind, input.triggerMode, old.kind === 'group' ? old.triggerMode : 'mention'),
             autoProjectIds,
             updatedAt: ts,
           };
@@ -709,6 +721,7 @@ export async function mockRpc<T>(method: RpcMethod, params: unknown = {}): Promi
           ...old,
           targetName: input.targetName,
           projectIds: input.projectIds ?? [],
+          triggerMode: normTrigger(input.kind, input.triggerMode, old.triggerMode),
           hint: input.hint ?? '',
           enabled: input.enabled ?? true,
           updatedAt: ts,
@@ -723,6 +736,7 @@ export async function mockRpc<T>(method: RpcMethod, params: unknown = {}): Promi
         targetName: input.targetName,
         projectIds: input.projectIds ?? [],
         autoProjectIds: [],
+        triggerMode: normTrigger(input.kind, input.triggerMode, 'mention'),
         hint: input.hint ?? '',
         enabled: input.enabled ?? true,
         createdAt: ts,
@@ -956,6 +970,7 @@ export async function mockRpc<T>(method: RpcMethod, params: unknown = {}): Promi
           targetName: target.name,
           projectIds: [],
           autoProjectIds: [],
+          triggerMode: 'mention',
           hint: '',
           enabled: true,
           createdAt: Date.now(),

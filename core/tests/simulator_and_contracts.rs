@@ -584,6 +584,7 @@ fn simulator_virtual_clock_drives_quiet_window_and_cooldowns_instantly() {
         target_id: "wxid_zhangsan".into(),
         target_name: "张三".into(),
         project_ids: vec![proj.id],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -844,6 +845,7 @@ fn multi_source_coexistence_isolates_ids_bindings_prompts_and_audit() {
         target_id: "shared_room".into(),
         target_name: "钉钉研发群".into(),
         project_ids: vec![proj_dt.id.clone()],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -855,6 +857,7 @@ fn multi_source_coexistence_isolates_ids_bindings_prompts_and_audit() {
         target_id: "shared_room".into(),
         target_name: "微信研发群".into(),
         project_ids: vec![proj_wx.id.clone()],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -1040,6 +1043,7 @@ fn record_replay_provider_replays_full_detection_flow_and_push_inbox_prunes_by_t
         target_id: "wxid_bob".into(),
         target_name: "老李".into(),
         project_ids: vec![p1.id],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -1139,6 +1143,7 @@ fn record_replay_provider_replays_full_detection_flow_and_push_inbox_prunes_by_t
         target_id: "wxid_bob".into(),
         target_name: "老李".into(),
         project_ids: vec![p2.id],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -1252,6 +1257,7 @@ fn simulator_human_takeover_and_supervisor_four_actions_on_wechat_source() {
             target_id: uid.into(),
             target_name: name.into(),
             project_ids: vec![proj.id.clone()],
+            trigger_mode: None,
             hint: String::new(),
             enabled: true,
         })
@@ -1877,6 +1883,7 @@ fn timeline_image_read_and_silent_hd_upgrade_do_not_retrigger_ai() {
         target_id: "2000".into(),
         target_name: "张三".into(),
         project_ids: vec![proj.id],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -2083,6 +2090,7 @@ fn security_and_pipeline_regressions_h4_h16_h17_h18_h19_h20() {
         target_id: "g_sec".into(),
         target_name: "研发群".into(),
         project_ids: vec![proj_a.id.clone()],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -2094,6 +2102,7 @@ fn security_and_pipeline_regressions_h4_h16_h17_h18_h19_h20() {
         target_id: "u_lisi".into(),
         target_name: "李四".into(),
         project_ids: vec![proj_a.id.clone()],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -2403,6 +2412,7 @@ fn review_regressions_multi_project_detecting_cancel_corrupted_model_and_symlink
         target_id: "u_wangwu".into(),
         target_name: "王五".into(),
         project_ids: vec![proj_a.id.clone(), proj_b.id.clone()],
+        trigger_mode: None,
         hint: String::new(),
         enabled: true,
     })
@@ -4004,5 +4014,395 @@ fn review_fixes_key_isolation_empty_providers_unassigned_followup_and_h4_revoked
         !exported.markdown.contains("王机密"),
         "脱敏审计导出绝不可泄露 todo.recent_context 中的第三方发言人真实姓名：{}",
         exported.markdown
+    );
+}
+
+#[test]
+fn group_all_trigger_and_unbound_whitelist_end_to_end() {
+    use wechat_mate_core::{
+        ReasoningEngine,
+        chat::QuoteRef,
+        model::{ModelAllocationInput, ModelProviderSaveInput, ModelSlotRef},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("data");
+    let t0 = 1_736_600_000_000i64;
+    let clock = Arc::new(VirtualClock::new(t0));
+    let provider = Arc::new(MockLlmProvider::from_replies([]));
+    let engine: Arc<dyn ReasoningEngine> = Arc::new(BuiltinEngine::new(provider.clone()));
+
+    let fake = Arc::new(FakeSource::new(
+        "sim:bind",
+        "simulator",
+        "模拟微信",
+        SelfIdentity {
+            id: "me".into(),
+            names: vec!["我".into()],
+        },
+    ));
+    fake.add_conversation(ChatConversation {
+        source: "sim:bind".into(),
+        conv_id: "g_vip".into(),
+        kind: ConvKind::Group,
+        title: "华东客户反馈群".into(),
+        nick_name: String::new(),
+        peer_id: String::new(),
+        member_count: 25,
+        last_active: t0,
+        is_bot: false,
+    });
+    fake.add_conversation(ChatConversation {
+        source: "sim:bind".into(),
+        conv_id: "g_unlisted".into(),
+        kind: ConvKind::Group,
+        title: "周末羽毛球群".into(),
+        nick_name: String::new(),
+        peer_id: String::new(),
+        member_count: 12,
+        last_active: t0,
+        is_bot: false,
+    });
+    fake.add_conversation(ChatConversation {
+        source: "sim:bind".into(),
+        conv_id: "d_unlisted".into(),
+        kind: ConvKind::Direct,
+        title: "陈工".into(),
+        nick_name: String::new(),
+        peer_id: "u_chen".into(),
+        member_count: 2,
+        last_active: t0,
+        is_bot: false,
+    });
+
+    let svc = Service::with_deps(
+        &data_dir,
+        "0.4.0",
+        clock.clone(),
+        engine,
+        Arc::new(SourceHub::new(vec![fake.clone()])),
+    )
+    .unwrap();
+    let mut cfg = svc.current_settings();
+    cfg.audit_enabled = true;
+    svc.save_settings(cfg).unwrap();
+
+    // 仅启用任务识别（任务分析暂不启用）以便专注验证路由与建单/收尾闭环
+    let prov = svc
+        .save_model_provider(ModelProviderSaveInput {
+            id: Some("default".into()),
+            preset_id: Some("deepseek".into()),
+            name: Some("DeepSeek".into()),
+            base_url: "https://api.deepseek.com".into(),
+            models: vec!["deepseek-chat".into()],
+            thinking: Some("default".into()),
+            timeout_secs: Some(60),
+            api_key: Some("sk-bind-test".into()),
+            clear_key: false,
+        })
+        .unwrap();
+    let pid = prov
+        .providers
+        .iter()
+        .find(|p| p.id == "default")
+        .unwrap()
+        .id
+        .clone();
+    svc.save_model_allocation(ModelAllocationInput {
+        advanced_split: true,
+        unified: None,
+        triage: Some(ModelSlotRef {
+            provider_id: pid,
+            model: "deepseek-chat".into(),
+        }),
+        analyze: Some(None),
+    })
+    .unwrap();
+
+    // 配置华东客户反馈群为 0 项目 + 群内所有消息（trigger_mode = "all"）
+    let vip_binding = svc
+        .save_binding(BindingInput {
+            id: None,
+            source: Some("sim:bind".into()),
+            kind: "group".into(),
+            target_id: "g_vip".into(),
+            target_name: "华东客户反馈群".into(),
+            project_ids: vec![],
+            trigger_mode: Some("all".into()),
+            hint: "VIP客户反馈群".into(),
+            enabled: true,
+        })
+        .unwrap();
+    assert_eq!(vip_binding.trigger_mode, "all");
+    assert!(vip_binding.project_ids.is_empty());
+
+    // 1) 客户A 在全消息群未 @我 直接报错 → 建单 #1（trigger = group_all）
+    let t1 = clock.now_ms() + 1_000;
+    fake.push_message(mk_msg(
+        "sim:bind",
+        "g_vip",
+        "m_vip_1",
+        "u_cust_a",
+        "客户A",
+        t1,
+        "下单提交报 500，单号 SO001 麻烦看下",
+    ));
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"create\",\"intent\":\"bug\",\"title\":\"客户A反馈下单报500\",\"needsContext\":false}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    assert!(svc.poll_source(true).unwrap());
+
+    // 2) 客户B 2分钟后在同一全消息群未 @我 提出另一个独立问题 → 必须也能新建任务 #2（不受 followup 禁止新建约束）
+    clock.advance_secs(120);
+    let t2 = clock.now_ms() + 1_000;
+    fake.push_message(mk_msg(
+        "sim:bind",
+        "g_vip",
+        "m_vip_2",
+        "u_cust_b",
+        "客户B",
+        t2,
+        "导出月结账单页面一直转圈超时",
+    ));
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"create\",\"intent\":\"bug\",\"title\":\"客户B反馈导出账单超时\",\"needsContext\":false}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    assert!(svc.poll_source(true).unwrap());
+    let todos_vip = svc.list_todos().unwrap();
+    let t_vip_1 = todos_vip.iter().find(|t| t.msg_id == "m_vip_1").unwrap().clone();
+    let t_vip_2 = todos_vip.iter().find(|t| t.msg_id == "m_vip_2").unwrap().clone();
+    assert_eq!(t_vip_1.trigger, "group_all");
+    assert_eq!(t_vip_2.trigger, "group_all");
+
+    // 3) 同一全消息群里同事明确 @他人 且未 @我 → 零成本跳过（不消耗 LLM）
+    let calls_before_at_other = provider.recorded_requests().len();
+    let mut at_other = mk_msg(
+        "sim:bind",
+        "g_vip",
+        "m_vip_at_other",
+        "u_colleague",
+        "实施老周",
+        clock.now_ms() + 1_000,
+        "@小王 预发环境配置推完了吗",
+    );
+    at_other.mentions.others = true;
+    fake.push_message(at_other);
+    clock.advance_secs(15);
+    let _ = svc.poll_source(true).unwrap();
+    assert_eq!(
+        provider.recorded_requests().len(),
+        calls_before_at_other,
+        "全消息群中明确 @他人 且未 @我 的消息必须规则层直接跳过"
+    );
+
+    // 3.5) 全消息群中非活跃发起人发的短确认/收尾回执（如「明白了，辛苦了」「配置好了」）→ 规则层零成本静默跳过，既不调模型也不落 ignored 任务
+    let calls_before_ack = provider.recorded_requests().len();
+    fake.push_message(mk_msg(
+        "sim:bind",
+        "g_vip",
+        "m_vip_short_ack",
+        "u_other_member",
+        "客户C",
+        clock.now_ms() + 1_000,
+        "明白了，辛苦了",
+    ));
+    clock.advance_secs(15);
+    let _ = svc.poll_source(true).unwrap();
+    assert_eq!(
+        provider.recorded_requests().len(),
+        calls_before_ack,
+        "全消息群中纯短确认回执必须在规则层拦截，不得消耗识别模型"
+    );
+    assert!(
+        !svc.list_todos()
+            .unwrap()
+            .iter()
+            .any(|t| t.msg_id == "m_vip_short_ack")
+    );
+
+    // 4) 全消息群中其他成员（客户B）引用客户A的任务告知已恢复 → 通过 quote_fast 走轻量裁判停跑
+    let mut q_resolve = mk_msg(
+        "sim:bind",
+        "g_vip",
+        "m_vip_quote_done",
+        "u_cust_b",
+        "客户B",
+        clock.now_ms() + 1_000,
+        "刚才刷新重试已经恢复正常了，不用排查了谢谢",
+    );
+    q_resolve.quote = Some(QuoteRef {
+        msg_id: Some("m_vip_1".into()),
+        sender_name: Some("客户A".into()),
+        text: "下单提交报 500".into(),
+    });
+    fake.push_message(q_resolve);
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"stop_resolved\",\"reason\":\"客户确认已恢复不用查了\"}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    let _ = svc.poll_source(true).unwrap();
+    let t_vip_1_after = svc
+        .list_todos()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == t_vip_1.id)
+        .unwrap();
+    assert_eq!(t_vip_1_after.status, "stopped");
+
+    // 5) 先在默认模式（auto_recognize_unbound = true）下让未关联单聊陈工建一个任务，随后切到白名单模式
+    let t_chen_1 = clock.now_ms() + 1_000;
+    fake.push_message(mk_msg(
+        "sim:bind",
+        "d_unlisted",
+        "m_chen_1",
+        "u_chen",
+        "陈工",
+        t_chen_1,
+        "退款回调接口偶发超时帮看下",
+    ));
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"create\",\"intent\":\"bug\",\"title\":\"退款回调偶发超时\",\"needsContext\":false}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    assert!(svc.poll_source(true).unwrap());
+    let chen_todo = svc
+        .list_todos()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.msg_id == "m_chen_1")
+        .unwrap();
+
+    // 切换为白名单模式：auto_recognize_unbound = false
+    let mut wl_settings = svc.current_settings();
+    wl_settings.auto_recognize_unbound = false;
+    svc.save_settings(wl_settings).unwrap();
+
+    // 6) 白名单模式下：未关联群 @我 & 未关联单聊新提问 → 均零成本跳过，绝不调用模型也不建单
+    let calls_before_wl = provider.recorded_requests().len();
+    let mut unlisted_at_me = mk_msg(
+        "sim:bind",
+        "g_unlisted",
+        "m_unlisted_g",
+        "u_friend",
+        "球友",
+        clock.now_ms() + 1_000,
+        "@我 周六打球场地帮订一下",
+    );
+    unlisted_at_me.mentions.me = true;
+    fake.push_message(unlisted_at_me);
+    fake.push_message(mk_msg(
+        "sim:bind",
+        "d_unlisted",
+        "m_unlisted_d",
+        "u_chen",
+        "陈工",
+        clock.now_ms() + 2_000,
+        "另外帮查一下对账脚本今天怎么没跑",
+    ));
+    clock.advance_secs(15);
+    let _ = svc.poll_source(true).unwrap();
+    assert_eq!(
+        provider.recorded_requests().len(),
+        calls_before_wl,
+        "白名单模式下未关联群与未关联单聊不得调用模型"
+    );
+    assert!(
+        !svc.list_todos()
+            .unwrap()
+            .iter()
+            .any(|t| t.msg_id == "m_unlisted_g" || t.msg_id == "m_unlisted_d")
+    );
+
+    // 7) 白名单模式下：对关闭前已存在的未完成任务引用回复「换新话题」→ 裁判判 new_task 但 fallback_cand=None，不得新建任务；
+    //    引用回复「不用查了」→ 仍允许正常 stop_resolved 完成收尾闭环
+    let mut q_new_topic = mk_msg(
+        "sim:bind",
+        "d_unlisted",
+        "m_chen_q_new",
+        "u_chen",
+        "陈工",
+        clock.now_ms() + 1_000,
+        "对了顺便帮我查下另一个完全无关的短信模板问题",
+    );
+    q_new_topic.quote = Some(QuoteRef {
+        msg_id: Some("m_chen_1".into()),
+        sender_name: Some("陈工".into()),
+        text: "退款回调接口偶发超时".into(),
+    });
+    fake.push_message(q_new_topic);
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"new_task\",\"reason\":\"完全不同的新话题\"}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    let _ = svc.poll_source(true).unwrap();
+    assert!(
+        !svc.list_todos()
+            .unwrap()
+            .iter()
+            .any(|t| t.msg_id == "m_chen_q_new"),
+        "白名单模式下引用旧任务切新话题绝不可借机新建任务"
+    );
+
+    let mut q_stop = mk_msg(
+        "sim:bind",
+        "d_unlisted",
+        "m_chen_q_stop",
+        "u_chen",
+        "陈工",
+        clock.now_ms() + 2_000,
+        "刚才三方支付网关抖动恢复了，这个退款超时不用查了",
+    );
+    q_stop.quote = Some(QuoteRef {
+        msg_id: Some("m_chen_1".into()),
+        sender_name: Some("陈工".into()),
+        text: "退款回调接口偶发超时".into(),
+    });
+    fake.push_message(q_stop);
+    clock.advance_secs(15);
+    provider.push_reply(Ok(ChatReply {
+        message: json!({
+            "role": "assistant",
+            "content": "{\"action\":\"stop_resolved\",\"reason\":\"发送人告知已恢复不用查了\"}"
+        }),
+        finish_reason: Some("stop".into()),
+        usage: None,
+    }));
+    let _ = svc.poll_source(true).unwrap();
+    let chen_after = svc
+        .list_todos()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == chen_todo.id)
+        .unwrap();
+    assert_eq!(
+        chen_after.status, "stopped",
+        "白名单模式下已有未完成任务的引用收尾仍应正常完成闭环"
     );
 }

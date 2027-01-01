@@ -134,6 +134,7 @@ const DEFAULT_SETTINGS: Settings = {
   wechatDir: '',
   wxid: '',
   pollIntervalSecs: 5,
+  autoRecognizeUnbound: true,
   fallbackAllProjects: true,
   autoMergeFollowups: true,
   filterChitchat: true,
