@@ -307,13 +307,97 @@ fn is_relevant_group_followup(
     false
 }
 
-/// 判断一条归一化新消息是否应该进入 AI 路由管线。
+/// 零成本过滤微信系统号、公众号、服务号及明显营销广告会话（仅对未显式绑定项目的会话生效）。
+pub fn is_system_or_ad_conversation(conv: &ChatConversation, msg: &ChatMessage) -> bool {
+    const SYSTEM_IDS: &[&str] = &[
+        "weixin",
+        "filehelper",
+        "fmessage",
+        "newsapp",
+        "mphelper",
+        "qmessage",
+        "qqmail",
+        "medianote",
+        "floatbottle",
+        "tmessage",
+    ];
+    let cid_lower = conv.conv_id.trim().to_ascii_lowercase();
+    let sender_lower = msg.sender_id.trim().to_ascii_lowercase();
+    if cid_lower.starts_with("gh_")
+        || sender_lower.starts_with("gh_")
+        || SYSTEM_IDS.contains(&cid_lower.as_str())
+        || SYSTEM_IDS.contains(&sender_lower.as_str())
+    {
+        return true;
+    }
+    // 明确 @我 或正文带明显技术提问/故障信号时，跳过启发式广告词过滤，避免误杀电商/营销业务研发群
+    let body = msg.effective_reply_body();
+    if msg.mentions.me || contains_request_or_problem_signal(body) {
+        return false;
+    }
+    const AD_NAME_KWS: &[&str] = &[
+        "福利官",
+        "福利群",
+        "优惠券群",
+        "内部福利",
+        "内部券",
+        "秒杀群",
+        "薅羊毛",
+        "羊毛群",
+        "购物返现",
+        "返利群",
+        "淘宝客",
+        "官方点单小程序",
+    ];
+    if AD_NAME_KWS
+        .iter()
+        .any(|kw| conv.title.contains(kw) || msg.sender_name.contains(kw))
+    {
+        return true;
+    }
+    if msg.images.is_empty() {
+        const AD_TEXT_KWS: &[&str] = &[
+            "[视频号直播]",
+            "[服务通知] 当前微信版本不支持",
+            "返现 ¥",
+            "领券下单",
+            "复制口令",
+            "淘宝口令",
+            "拼多多助力",
+            "砍一刀",
+            "免单券",
+            "官方点单小程序",
+        ];
+        if AD_TEXT_KWS.iter().any(|kw| body.contains(kw)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 轻量启发式判断一条入站消息是否可能依赖触发前的短窗口原始会话上下文（指代词、短回复等）。
+pub fn needs_recent_context_heuristic(reply_body: &str) -> bool {
+    let trimmed = reply_body.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().count() <= 14 {
+        return true;
+    }
+    const REF_KWS: &[&str] = &[
+        "这个", "那个", "上面", "刚才", "刚刚", "还是不行", "还是报错", "没好", "一样", "同样",
+        "这个字段", "那个字段", "那个接口", "这条", "那条", "帮看下", "帮忙看下", "看下",
+    ];
+    REF_KWS.iter().any(|kw| trimmed.contains(kw))
+}
+
+/// 判断一条归一化新消息是否应该进入 AI 任务识别管线。
 pub fn match_incoming(
     msg: &ChatMessage,
     conv: &ChatConversation,
     bindings: &[Binding],
     projects: &[Project],
-    fallback_all_projects: bool,
+    _fallback_all_projects: bool,
     active_task_in_conv: Option<&Todo>,
 ) -> Option<IncomingCandidate> {
     if msg.is_mine || msg.is_system || msg.sender_is_bot {
@@ -351,7 +435,11 @@ pub fn match_incoming(
                     hint = direct_hint;
                 }
             }
-            if bound_projects.is_empty() && !fallback_all_projects && !followup_allowed {
+            if group_binding.is_none()
+                && bound_projects.is_empty()
+                && active_task_in_conv.is_none()
+                && is_system_or_ad_conversation(conv, msg)
+            {
                 return None;
             }
             Some(IncomingCandidate {
@@ -372,7 +460,10 @@ pub fn match_incoming(
                     || (!other.is_empty() && b.target_id == other)
             });
             let (bound_projects, hint) = resolve_bound_projects(binding, projects);
-            if bound_projects.is_empty() && !fallback_all_projects && active_task_in_conv.is_none()
+            if binding.is_none()
+                && bound_projects.is_empty()
+                && active_task_in_conv.is_none()
+                && is_system_or_ad_conversation(conv, msg)
             {
                 return None;
             }
@@ -819,6 +910,9 @@ pub fn matches_project_keyword(text: &str, keyword: &str) -> bool {
 }
 
 fn mentions_other_project(text: &str, existing_project_ids: &[String], projects: &[Project]) -> bool {
+    if existing_project_ids.is_empty() {
+        return false;
+    }
     for p in projects {
         if existing_project_ids.contains(&p.id) {
             continue;
@@ -999,6 +1093,7 @@ mod tests {
             completed_at: None,
             custom_prompt: String::new(),
             context_summary: String::new(),
+            recent_context: String::new(),
         }
     }
 
@@ -1457,5 +1552,75 @@ mod tests {
 
         assert!(!is_closing_remark("order_ok_flag"));
         assert!(!matches_project_keyword("my_ai_service 报错", "ai"));
+    }
+
+    #[test]
+    fn system_or_ad_conversation_filters_noise_but_preserves_wecom_openim() {
+        let mk_conv = |id: &str, kind: ConvKind, title: &str| ChatConversation {
+            source: "wechat".into(),
+            conv_id: id.into(),
+            kind,
+            title: title.into(),
+            nick_name: String::new(),
+            peer_id: id.into(),
+            member_count: if kind == ConvKind::Group { 10 } else { 2 },
+            last_active: 100_000,
+            is_bot: false,
+        };
+        let dummy_msg = sample_msg("sender_1", "普通消息", false, 100_000);
+
+        assert!(is_system_or_ad_conversation(
+            &mk_conv("gh_abc123456", ConvKind::Direct, "某公众号"),
+            &dummy_msg
+        ));
+        assert!(is_system_or_ad_conversation(
+            &mk_conv("weixin", ConvKind::Direct, "微信团队"),
+            &dummy_msg
+        ));
+        assert!(is_system_or_ad_conversation(
+            &mk_conv("filehelper", ConvKind::Direct, "文件传输助手"),
+            &dummy_msg
+        ));
+        assert!(is_system_or_ad_conversation(
+            &mk_conv("room_ad@chatroom", ConvKind::Group, "京东内部福利秒杀群"),
+            &dummy_msg
+        ));
+
+        // 企业微信外部联系人（@openim）与企微外部群（@im.chatroom）必须放行，绝不误杀
+        assert!(!is_system_or_ad_conversation(
+            &mk_conv("2598400001@openim", ConvKind::Direct, "客户-王经理"),
+            &dummy_msg
+        ));
+        assert!(!is_system_or_ad_conversation(
+            &mk_conv("198820001@im.chatroom", ConvKind::Group, "项目售后支持群"),
+            &dummy_msg
+        ));
+        assert!(!is_system_or_ad_conversation(
+            &mk_conv("wxid_normal_user", ConvKind::Direct, "张三"),
+            &dummy_msg
+        ));
+
+        // 电商/营销研发群或明确 @我 / 带技术报错信号的消息不得被启发式广告词误杀
+        let mut mention_bug = sample_msg("u_dev", "@我 立即购买按钮报错 500 帮看下", false, 100_000);
+        mention_bug.mentions.me = true;
+        assert!(!is_system_or_ad_conversation(
+            &mk_conv("room_coupon_dev@chatroom", ConvKind::Group, "优惠券系统研发群"),
+            &mention_bug
+        ));
+        let plain_problem = sample_msg("u_dev", "秒杀接口并发报错 500，帮查下库存扣减", false, 100_000);
+        assert!(!is_system_or_ad_conversation(
+            &mk_conv("room_seckill@chatroom", ConvKind::Group, "秒杀压测支持群"),
+            &plain_problem
+        ));
+    }
+
+    #[test]
+    fn recent_context_heuristic_catches_short_and_referential_messages() {
+        assert!(needs_recent_context_heuristic("这个帮我看下"));
+        assert!(needs_recent_context_heuristic("上面那个字段改完还是不行，帮我确认下怎么回事"));
+        assert!(needs_recent_context_heuristic("短消息"));
+        assert!(!needs_recent_context_heuristic(
+            "订单服务 POST /api/orders/export 在导出 2026-04 月账单时报 NullPointerException，麻烦帮忙核查字段映射"
+        ));
     }
 }
