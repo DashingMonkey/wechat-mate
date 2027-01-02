@@ -1088,20 +1088,8 @@ export function SettingsModal() {
                 <div className="section-head">
                   <h2 className="section-title">
                     <Sparkles size={16} style={{ color: 'var(--accent)' }} />
-                    任务识别、兜底路由与讨论归并
+                    任务识别与讨论归并
                   </h2>
-                </div>
-
-                <div className="setting-toggle-row">
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                    <span style={{ fontWeight: 600 }}>允许全量项目库兜底检索</span>
-                    <InfoTip text="任务分析阶段：当会话未绑定项目或关联项目里找不到相关资料时，允许任务分析模型查看项目清单并按需开放只读检索。" />
-                  </div>
-                  <Toggle
-                    checked={settings.fallbackAllProjects}
-                    onChange={(v) => void saveSettings({ fallbackAllProjects: v })}
-                    label="允许全量项目库兜底检索"
-                  />
                 </div>
 
                 <div className="setting-toggle-row">
@@ -1131,7 +1119,7 @@ export function SettingsModal() {
                 <div className="routing-banner" style={{ marginTop: 12 }}>
                   <span>
                     数据流向提示：「任务识别」模型仅接收当前会话近期的聊天上下文用于判断是否生成任务；「任务分析」模型仅在生成任务后接收本任务消息（及必要时的近
-                    30 分钟前文）与已授权项目目录内的只读文件。
+                    30 分钟前文）与已授权项目目录内的只读文件（可在「会话」「项目」页分别控制监听与检索范围）。
                   </span>
                 </div>
               </section>
