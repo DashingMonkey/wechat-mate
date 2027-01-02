@@ -6,7 +6,7 @@
 //! - Linux：只读扫描当前用户拥有的微信进程 `/proc/<pid>/mem`。
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -706,6 +706,7 @@ mod platform_impl {
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
     use std::thread;
     use std::time::Instant;
