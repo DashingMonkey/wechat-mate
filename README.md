@@ -82,7 +82,6 @@ npm install
 npm run dev         # 启动 Tauri v2 桌面端 + Vite 热更新
 ```
 
-- macOS 也可直接双击根目录的 [`启动WeChatMate.command`](启动WeChatMate.command) 一键检查环境并启动桌面端
 - 仅在浏览器用内存 Mock 数据预览界面：`npm run dev:web`
 - 产出可执行文件（跳过安装包）：`npm run build:exe`
 - 完整构建打包：`npm run build`（当前 [`tauri.conf.json`](src-tauri/tauri.conf.json) 默认打包目标为 Windows `nsis` 安装包）
